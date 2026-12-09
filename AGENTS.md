@@ -1,18 +1,21 @@
-# Repository Agent Instructions · 合意成行（AGREE · THEN GO）
+# Repository Engineering Guidelines · AgreeThenGo
 
-Any AI coding agent or contributor working in this repository MUST read and follow the authoritative team docs before editing code:
+All contributors and coding agents working inside this repository must adhere to the following engineering contracts before writing or modifying code:
 
-1. **Engineering Standards & Non-Negotiable Redlines**: [docs/DEVELOPMENT_RULES.md](./docs/DEVELOPMENT_RULES.md)
-   - Enforce unidirectional dependencies (`apps/mobile -> packages/domain`, `apps/server -> packages/domain`).
-   - Never hardcode colors/shadows/styles outside `apps/mobile/src/design-system/` (owned exclusively by Member #1).
-   - Never bypass `computeBudgetSummary()` (Budget SSOT), never mutate/delete historical `plan_commits`, never allow non-atomic exclusive voting.
-   - Never hardcode demo scenarios, fake teammates, or fixed sample budgets into product runtime code; all runtime flows must work generically for real registered users and dynamically created activities.
-   - Always attach honest `DataProvenance` metadata; never fabricate hardware/API responses or write scrapers for Douyin/Xiaohongshu.
-   - Require explicit user confirmation (`ConfirmSheet`) before any external/destructive action.
-2. **4-Member Directory Ownership**: [docs/TEAM_DIVISION.md](./docs/TEAM_DIVISION.md)
-3. **Architecture & Data Model**: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
-4. **REST API, WebSocket & Shared Types Contract**: [docs/API_SPEC.md](./docs/API_SPEC.md)
-5. **UI Design System (Modern Travel Editorial)**: [docs/UI_DESIGN_SPEC.md](./docs/UI_DESIGN_SPEC.md)
-   - Do NOT reuse visual styling from the legacy HTML prototype; follow the Modern Travel Editorial tokens and component Props contracts.
-6. **Testing & Acceptance Criteria**: [docs/TEST_ACCEPTANCE_PLAN.md](./docs/TEST_ACCEPTANCE_PLAN.md)
-   - Run `npm run typecheck` and `npm run test` before every commit/PR.
+1. **Read the authoritative specifications first**:
+   - Standards & invariants: `docs/DEVELOPMENT_RULES.md`
+   - Ownership & boundaries: `docs/TEAM_DIVISION.md`
+   - System design & schema: `docs/ARCHITECTURE.md`
+   - Network & domain contracts: `docs/API_SPEC.md`
+   - Visual system & component props: `docs/UI_DESIGN_SPEC.md`
+   - Verification & quality gates: `docs/TEST_ACCEPTANCE_PLAN.md`
+2. **Enforce strict architectural invariants**:
+   - Unidirectional workspace dependencies: `apps/mobile -> packages/domain` and `apps/server -> packages/domain`. Never import server code from mobile, and never add framework dependencies inside `packages/domain`.
+   - Single Source of Truth for derived values: all budget totals, remaining buffers, and over-budget flags must be derived solely via `packages/domain` calculation functions from the active immutable commit snapshot.
+   - Immutable version history: never mutate or delete committed plan snapshots; rollbacks move branch/active pointers only.
+   - Atomic mutual exclusion: all exclusive group votes must execute inside a single SQLite transaction backed by a unique voter constraint.
+   - Zero hardcoded scenarios or fake runtime data: product runtime code must operate generically for real registered users and dynamically created activities. Test fixtures belong strictly under `test/fixtures/`.
+   - Source transparency & explicit consent: tag all AI/external outputs with honest provenance metadata, never write site scrapers, and gate destructive or external side effects behind explicit user confirmation.
+   - UI design-system ownership: never hardcode colors, shadows, or base styling outside `apps/mobile/src/design-system/`.
+3. **Quality gate before every commit or PR**:
+   - Run `npm run typecheck` and `npm run test` and ensure zero failures.

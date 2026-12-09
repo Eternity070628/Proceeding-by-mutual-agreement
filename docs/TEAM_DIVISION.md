@@ -1,99 +1,95 @@
-# 《合意成行 · AGREE · THEN GO》四人并行分工手册
+# 四人研发分工与并行协作手册
 
-> 本手册对齐《合意成行》项目计划书第 11 章与 Monorepo 目录架构，确保 4 位成员在 **12 月 24 日 MVP 冻结** 与 **1 月 15 日初赛提交** 前高效并行、零代码冲突。
+> 本文档将整个应用拆分为四条职责清晰、目录物理隔离的研发泳道。每位成员在自己的泳道内拥有端到端决策权，通过先冻结共享类型与组件 Props 契约，实现四人并行开发、低耦合集成与零合并冲突。
 
 ---
 
-## 一、成员名单与角色总览
+## 一、四条研发泳道总览
 
-| 编号 | 姓名（待补入） | 核心角色 | Git 分支前缀 | 核心负责闭环 |
+| 泳道编号 | 成员（填写姓名） | 角色定位 | 分支前缀 | 端到端负责范围 |
 | :---: | :---: | :--- | :--- | :--- |
-| **1 号** | `待确认` | **前端 UI 与交互设计（专职）** | `feat/ui-*` | 全套「清爽现代旅志风」设计规范、组件库、导航壳与 12 页面静态交互 |
-| **2 号** | `待确认` | **AI 引擎与协同问答** | `feat/ai-*` | AI 对话页、Grill Me 追问（4 题个人 / 3 题群聊）、NEXUS 多智能体与 DeepSeek+搜索层 |
-| **3 号** | `待确认` | **行程、路线与类 Git 版本引擎** | `feat/version-*` | 行程时间线、混合路线图、单源预算、类 Git 双分支与回滚、实时天气与系统日历 |
-| **4 号** | `待确认` | **账号协同、协商投票与待办（底座）** | `feat/collab-*` | Monorepo/SQLite/WS 底座、注册登录与好友、邀请群聊、差异卡与互斥投票、待办同步与隐私中心 |
+| **泳道 A** | `待填` | **UI 系统与移动端交互架构** | `feat/ui-*` | 视觉设计系统、基础组件库、路由与全局导航壳、全量页面展示层与多端适配 |
+| **泳道 B** | `待填` | **AI 编排与引导式需求采集** | `feat/ai-*` | 多智能体规划编排、外部模型/检索双模适配、引导式多轮问答状态机、攻略链接解析 |
+| **泳道 C** | `待填` | **行程引擎、预算与版本内核** | `feat/version-*` | 类 Git 版本内核、单源预算派生、混合路线图与外部导航、实时气象与应急重排、系统日历协同 |
+| **泳道 D** | `待填` | **平台底座、实时协同与执行闭环** | `feat/collab-*` | Monorepo 与数据库底座、注册登录与好友体系、WebSocket 实时房间、冲突分级与互斥投票、待办同步与隐私控制 |
 
 ---
 
-## 二、独占代码目录与详细任务清单
+## 二、目录所有权与详细交付清单
 
-### 1 号 · 前端 UI 与交互设计（专职）
-- **独占目录**：
-  - `apps/mobile/src/design-system/`（`theme.ts`、通用卡片、按钮、徽章、表单、弹窗）
-  - `apps/mobile/app/`（Expo Router 路由壳与导航布局）
-- **具体交付**：
-  1. 制定并维护「清爽现代旅志风（Modern Travel Editorial）」视觉 Tokens（色板、字号、圆角、阴影、间距，**彻底脱离旧 HTML 灰绿样式**）；
-  2. 实现核心通用组件：`FloatingTabBar`（悬浮胶囊底栏 + 未读角标）、`FloatingAiOrb`（渐变悬浮 AI 球）、`ProvenanceBadge`（诚实数据源徽章）、`ConfirmSheet`（敏感操作二次确认弹窗）、`StatusPill`、`EmptyErrorState`；
-  3. 搭建全部 12 个页面（登录、注册、首页、行程、群聊、协商、我的、AI 对话、版本历史、待办提醒、邀请、好友管理、隐私中心）的展示层与动效；
-  4. 为 2 / 3 / 4 号提供清晰稳定的组件 Props 契约（详见 `docs/UI_DESIGN_SPEC.md`）；
-  5. 负责多机屏幕适配走查与参赛实操视频画面录制。
+### 泳道 A · UI 系统与移动端交互架构
+- **独占路径**：
+  - `apps/mobile/src/design-system/`（Token 定义、基础原子与复合 UI 组件）
+  - `apps/mobile/app/`（Expo Router 路由布局与页面容器壳）
+- **核心职责**：
+  1. 维护「清爽现代旅志风（Modern Travel Editorial）」设计系统，统一颜色、字号阶梯、圆角、阴影、动效曲线与触控热区标准；
+  2. 提供高内聚业务展示组件：`FloatingTabBar`、`FloatingAiOrb`、`ProvenanceBadge`、`ConfirmSheet`、`BudgetGaugeCard`、`RouteTopologyMap`、`GitCommitGraph`、`GrillQuestionCard`、`ConflictVoteCard`；
+  3. 组装全部页面的视觉布局与空态、加载态、错态，并向泳道 B / C / D 暴露稳定的 Props 接口；
+  4. 负责 iOS、Android 及 Web 移动视口的响应式走查与交互细节打磨。
 
-### 2 号 · AI 引擎与协同问答
-- **独占目录**：
-  - `packages/domain/src/mindmap/grill.ts`（个人 4 题 & 群聊 3 题状态机、多选+自填约束归类）
-  - `packages/domain/src/validation/conflictValidator.ts`（时间/预算/地点交付前硬校验）
-  - `apps/server/src/nexus/`（`llmProvider.ts`、`externalAdapters.ts`、`orchestrator.ts`、`ruleFallback.ts`）
+### 泳道 B · AI 编排与引导式需求采集
+- **独占路径**：
+  - `packages/domain/src/intake/`（约束集构建、引导式问答状态机、自定义文本语义归类）
+  - `packages/domain/src/validation/`（时间/预算/地点/个人日程硬约束校验器）
+  - `apps/server/src/orchestrator/`（模型抽象层、搜索与链接解析、多智能体并行编排、规则兜底引擎）
   - `apps/server/src/routes/ai.ts`
-  - `apps/mobile/src/features/ai-grill/`
-- **具体交付**：
-  1. 实现 AI 对话页逻辑：从悬浮 AI 球或首页目标框直入，目标文案自动带入首条用户消息；
-  2. 实现 **Grill Me 4 题个人追问**（玩什么 / 节奏 / 饮食 / 时间）：多选 + 自填窗口（单独或叠加均算数）+ 空答提示拦截 + 提交锁定回显「你选了：……」；
-  3. 实现全部答完后的用户汇总复述气泡，并调用 NEXUS 现场生成随答案变化的方案，附「查看行程」「去协商」入口；
-  4. 实现 **NEXUS 多智能体编排**：Planner 拆解 → Route / Budget / Social / Weather 4 个 Agent 并行 → 冲突校验不合格自动重规划，向前端返回 `NexusTraceStep[]` 实时展示进度；
-  5. 接入 OpenAI 兼容统一模型层（默认 DeepSeek，可一键切换通义千问/豆包）+ Tavily 攻略搜索 & 小红书/抖音链接解析（不走爬虫）+ 无 Key 自动降级规则引擎。
+  - `apps/mobile/src/features/ai-intake/`
+- **核心职责**：
+  1. 实现引导式多轮追问引擎（支持按活动类型动态出题、多选叠加自填、空输入拦截、答题锁定与回显汇总）；
+  2. 实现多智能体协同管道：任务拆解（Planner）→ 并行执行路线/预算/偏好/气象子代理 → 约束校验器硬校验与自动修正回路，并输出可视化执行步骤给客户端；
+  3. 封装 OpenAI 兼容模型适配层（默认对接 DeepSeek，可通过配置切换任意兼容模型）、公开攻略搜索工具与用户粘贴链接的安全元信息解析；
+  4. 保证无外部密钥或网络故障时自动切换确定性规则引擎，完整产出结构化方案与来源标注。
 
-### 3 号 · 行程、路线与类 Git 版本引擎
-- **独占目录**：
-  - `packages/domain/src/citypilot/`（`budget.ts`、`route.ts`、`planB.ts`）
-  - `packages/domain/src/versioning/gitEngine.ts`（Commit / ShortHash / Branch / Diff / Non-destructive Rollback / Staging 合并）
-  - `packages/domain/src/dayflow/`（个人日程防撞、复盘沉淀提取）
-  - `apps/server/src/routes/versions.ts` & `itinerary.ts`
-  - `apps/mobile/src/features/itinerary-git/`
+### 泳道 C · 行程引擎、预算与版本内核
+- **独占路径**：
+  - `packages/domain/src/itinerary/`（单源预算计算器、路线距离/耗时汇总、应急分支生成）
+  - `packages/domain/src/versioning/`（不可变 Commit、短哈希、字段级 Diff、双分支、无损回滚与暂存合并）
+  - `packages/domain/src/schedule/`（个人日程避撞与历史复盘偏好提取）
+  - `apps/server/src/routes/itinerary.ts` & `versions.ts`
+  - `apps/mobile/src/features/itinerary-version/`
   - `apps/mobile/src/system/maps.ts` & `calendar.ts`
-- **具体交付**：
-  1. 实现**预算单源计算器 `computeBudgetSummary()`**，保证首页、行程页头标、预算明细进度条、版本历史对比全部消费同一派生数字；
-  2. 实现**通用类 Git 版本引擎**：支持 `main` / `plan-b` 双分支、`v1–v3` 及任意新建活动的版本链、字段级红绿 Diff、暂存区待确认项转 Commit、非破坏性回滚与「撤销回滚 / 恢复最新版」；
-  3. 实现**混合路线图**：离线必可用的 SVG 交互矢量路线拓扑图 + 可选高德地图 WebView + 一键拉起高德/百度/系统地图外部导航；
-  4. 接入免 Key 的 **Open-Meteo 实时天气**（含断网降级与来源标注）及雨天 Plan B 局部重规划；
-  5. 实现 `expo-calendar` 系统日历授权读取（DAYFLOW 避撞）与确认后一键写入行程。
+- **核心职责**：
+  1. 实现预算单一事实源计算器，确保全站所有入口的金额总计、分项占比与超支提醒绝对同步；
+  2. 实现通用类 Git 版本管理引擎：支持任意活动的版本提交、分支创建与切换（主方案 / 应急备选）、结构化增删 Diff、非破坏性回滚与一键恢复；
+  3. 接入开放气象服务（Open-Meteo）并驱动恶劣天气应急重排；
+  4. 实现离线可用的矢量路线拓扑图、可选在线地图视图与一键唤起外部导航应用；
+  5. 实现经用户授权的手机系统日历读取（个人空闲时段校验）与确认行程一键写入。
 
-### 4 号 · 账号协同、协商投票与待办（兼仓库底座）
-- **独占目录**：
-  - `packages/domain/src/types/index.ts`（共享类型契约牵头）
-  - `packages/domain/src/mindmap/negotiation.ts`（差异识别真/伪冲突 + 二选一原子互斥投票）
-  - `apps/server/src/db/`（SQLite 建表、迁移与原子事务封装）
-  - `apps/server/src/auth/` & `realtime/wsHub.ts`
+### 泳道 D · 平台底座、实时协同与执行闭环
+- **独占路径**：
+  - `packages/domain/src/types/`（共享契约牵头维护）
+  - `packages/domain/src/consensus/`（同维度答案集合比对、真/伪冲突分级、互斥投票归约）
+  - `apps/server/src/db/`、`auth/`、`realtime/`
   - `apps/server/src/routes/auth.ts`、`friends.ts`、`activities.ts`、`group.ts`、`negotiate.ts`、`todos.ts`、`privacy.ts`
-  - `apps/mobile/src/features/auth-friends/`、`collab-todo/`、`dayflow-mine/`
-  - `apps/mobile/src/services/`（HTTP/WS 客户端与全局状态 Store）
-  - `apps/mobile/src/system/notifications.ts` & `oppoBridge.ts`
-- **具体交付**：
-  1. 搭建 Monorepo、Node 24 `node:sqlite`、JWT 鉴权（scrypt 加密）与 WebSocket 实时房间广播；
-  2. 实现完整**账号注册/登录 + 真实好友搜索/申请/好友列表 + 邀请页（真实剪贴板复制 + 系统分享 + 邀请码入群）**；
-  3. 实现**群聊实时消息 + 3 题群内协同问答收集 + AI 差异识别（严格区分真冲突与伪冲突）**；
-  4. 实现**协商页二选一互斥原子投票**（数据库事务强制一人一票、改选票数精准回退）、折中项全员确认触发新版本、Plan B 采纳/驳回；
-  5. 实现**待办提醒全链路**（新增/完成/延后/删除 + `expo-notifications` 本地定时通知 + 首页/行程/铃铛计数实时同步）；
-  6. 实现**隐私与用户可控中心**（权限开关、一键导出 JSON、永久删除活动记录）及面向复赛的 **OPPO 开放能力桥接抽象层**。
+  - `apps/mobile/src/features/auth-friends/`、`collab-todo/`、`profile-privacy/`
+  - `apps/mobile/src/services/`（HTTP 客户端、WebSocket 同步管理器、全局状态 Store）
+  - `apps/mobile/src/system/notifications.ts`、`share.ts`、`deviceBridge.ts`
+- **核心职责**：
+  1. 维护工作区配置、SQLite 持久化表结构、密码安全哈希与 JWT 鉴权、活动成员越权校验及 WebSocket 房间实时广播；
+  2. 实现真实账号体系、用户搜索、好友申请流转、邀请链接真实复制/系统分享及邀请码入群；
+  3. 实现实时群聊、群内协同问答收集、冲突分级卡与数据库事务级互斥二选一投票、暂存提案全员确认转正；
+  4. 实现待办全生命周期（增删改、完成、延后、指派）、本地推送提醒调度与跨页面计数红点实时同步；
+  5. 实现隐私授权控制、全量 JSON 数据导出、活动彻底删除与可扩展的厂商原生能力桥接接口。
 
 ---
 
-## 三、模块间交接契约（避免互相阻塞）
+## 三、防阻塞并行协作机制
 
-| 上游 | 下游 | 交接物 | 约定时间 |
-| :--- | :--- | :--- | :--- |
-| 4 号 | 全员 | `packages/domain/src/types/index.ts` 与 Mock/种子接口契约 | 第 1 天 |
-| 1 号 | 2 / 3 / 4 号 | `design-system` 基础组件库与页面 Props 定义（见 `docs/UI_DESIGN_SPEC.md`） | 第 2–3 天 |
-| 2 号 | 3 / 4 号 | NEXUS 输出的标准 `PlanSnapshot` 与 `ConflictItem[]` 结构 | 第 5 天 |
-| 3 号 | 1 / 4 号 | `computeBudgetSummary()` 与 `VersionRepoState` 派生 Hooks | 第 5 天 |
-| 4 号 | 1 / 2 / 3 号 | WebSocket 事件订阅 Hook (`useActivitySync`) 与全局 ActivityStore | 第 4 天 |
+### 1. 契约先行（Contract-First）
+- **接口与类型契约**：泳道 D 在首个迭代节点先落地 `packages/domain/src/types/` 与基础 REST/WS 桩，泳道 B/C 评审签字后即冻结主字段，后续字段增量保持向后兼容。
+- **组件 Props 契约**：泳道 A 先交付 `design-system` 原子组件与核心卡片 Props 定义；在真实后端未就绪前，泳道 A 可用本地临时 Mock（不入库或仅限开发预览态）独立打磨视觉，联调期无缝切换真实 Store。
+
+### 2. 跨泳道变更规则
+- 任一成员需要修改他人独占目录下的代码时，**不直接跨界提交**，通过简短 Issue 或群内说明由对应 Owner 修改并合入；
+- 修改 `packages/domain/src/types/` 或根目录 `package.json` 前需在全员同步，确保不会破坏其他泳道编译。
 
 ---
 
-## 四、四阶段时间线与冻结标准
+## 四、分阶段里程碑与完成定义（DoD）
 
-| 阶段 | 时间 | 核心里程碑 | 负责人协同重点 |
-| :--- | :--- | :--- | :--- |
-| **一、底座与原型定版** | 12/8 – 12/13 | 规范定版、Monorepo 骨架、静态 UI 与领域单测跑通 | 1 号出全套静态页；4 号出底座与种子；2/3 号跑通纯领域引擎 |
-| **二、真实能力接入** | 12/14 – 12/20 | DeepSeek/搜索/天气真接口接入、SQLite 落库、WS 实时协同 | 2 号联调 NEXUS；3 号联调路线/日历/版本；4 号联调真多人投票与待办 |
-| **三、全链路联调冻结** | 12/21 – 12/24 | 首发场景全流程联调 + 验收清单专项测试；**12/24 MVP 冻结** | 重点回归多版本切换/回滚的预算单源一致性、互斥投票与待办红点同步 |
-| **四、材料与提交** | 12/25 – 1/15 | 真实 3–8 人小群体试用反馈、实操录屏、答辩与提交包（**1/15 18:00 截止**） | 1 号录实操画面；2/3 号写技术/创新报告；4 号汇总真实试用指标与测试报告 |
+| 里程碑 | 核心目标 | 全部泳道共同 DoD（完成定义） |
+| :--- | :--- | :--- |
+| **M1 · 底座与契约冻结** | 跑通工程骨架、共享类型、领域纯算法与静态 UI 壳 | `npm run typecheck` 通过；领域内核单测覆盖预算、版本、互斥投票与冲突分级；客户端可正常渲染 5 大主导航与核心卡片 |
+| **M2 · 主闭环端云联调** | 账号好友、引导式追问、实时群聊、投票、版本回滚、待办全部落库并经 WS 同步 | 多端实时联机走通「建局 → 追问生成 → 邀友入群 → 协同问答 → 投票转正 → 回滚对比 → 待办联动」无阻断报错 |
+| **M3 · 外部能力与设备集成** | 接入真实大模型/搜索/实时气象与自动降级；接入本地通知、系统日历、外部导航与隐私导出 | 配 Key 走真实外部接口，断网/无 Key 自动降级并诚实标明来源；真机验证通知、日历与分享链路 |
+| **M4 · 质量加固与真实试用** | 全量自动化回归、边界故障演练、多机型适配与小群体真实试用迭代 | 全部自动化单测与集成测试 100% 通过；修复真实用户试用反馈的交互与同步边界问题；主干随时可打包发布 |

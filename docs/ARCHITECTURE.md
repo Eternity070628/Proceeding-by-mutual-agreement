@@ -1,103 +1,96 @@
-# 《合意成行 · AGREE · THEN GO》系统架构设计文档
+# 系统总体架构设计文档
 
-> 本文档完整定义《合意成行》的五层架构、数据库模型、NEXUS 多智能体编排、类 Git 行程版本内核、单源预算机制以及系统级能力集成策略，可作为团队编码设计与参赛《技术研究报告》《项目开发文档》的直接母本。
+> 本文档从软件工程与分布式状态一致性的视角，阐述 **合意成行（AgreeThenGo）** 的架构分层、限界上下文划分、关系型数据模型、多智能体规划流水线、类 Git 版本内核以及移动端原生集成策略。
 
 ---
 
-## 一、五层分层架构（分层合，非平铺合）
+## 一、设计动机与架构原则
 
-系统将 **LifeOS、NEXUS、DAYFLOW、MINDMAP、CITYPILOT** 收束为同一产品的五层职责边界，层与层之间仅传递三类标准化对象：**约束集（`ConstraintSet`）**、**候选方案与版本快照（`PlanSnapshot / PlanCommit`）**、**变更事件（`ChangeEvent`）**。
+群体活动规划在现有工具中反复失败，根源并非“找不到攻略”，而是存在四类结构性工程难题：
+1. **非结构化输入难以计算**：偏好、时间窗、预算上限与忌口散落在自由聊天中，无法直接比对冲突；
+2. **决策与执行状态割裂**：讨论出的修改没有版本边界，改乱后无法追溯回退，预算数字在多个视图间极易失真；
+3. **并发协商缺乏原子性**：多人同时改选或表态容易产生重复计票、覆盖彼此改动或未达成一致就悄然生效；
+4. **外部智能与数据服务存在不确定性**：大模型延迟、输出格式波动、搜索与气象接口超时不能阻断核心协作流程。
+
+围绕上述问题，系统确立四项核心架构原则：
+- **领域内核纯净化与同构共享**：把最容易出错的预算加总、冲突分级、互斥投票与版本演进沉淀为无框架依赖的纯 TypeScript 领域包，前后端共享同一套规则。
+- **服务端权威写入 + 实时增量广播**：一切共享状态变更以服务端 SQLite 事务为准，提交后通过 WebSocket 向房间广播，避免多端各自维护弱一致缓存。
+- **版本不可变与派生单一事实源**：历史方案只追加不改写，所有派生数值（人均花费、余量、超支态、移动总距）永远从当前生效版本快照实时算出。
+- **外联能力可插拔与优雅熔断**：模型提供方、攻略搜索、气象与地图均通过抽象接口接入，异常时自动降级至确定性规则引擎并透明标注数据来源。
+
+---
+
+## 二、总体分层与限界上下文
 
 ```mermaid
 flowchart TB
-  subgraph LifeOS["产品壳 · LifeOS (apps/mobile)"]
-    UI["清爽现代旅志风移动端 App · Expo Router (5大Tab + 独立页)"]
-    SYS["系统能力桥接 · 通知 / 日历 / 剪贴板 / 外部地图 / OPPO桥接抽象"]
+  subgraph Client["客户端应用层 (apps/mobile · React Native + Expo Router)"]
+    UI["设计系统与页面交互 (Modern Travel Editorial)"]
+    STATE["客户端会话与房间状态 Store (HTTP + WebSocket 同步)"]
+    BRIDGE["设备能力桥接层 (本地通知 / 系统日历 / 地图意图 / 分享 / OEM扩展接口)"]
   end
 
   subgraph Domain["共享领域内核 (packages/domain · 零框架依赖)"]
-    DAYFLOW["个人日常层 · DAYFLOW (日程避撞 / 偏好沉淀 / 复盘提取)"]
-    MINDMAP["社交协同层 · MINDMAP (追问状态机 / 真伪冲突识别 / 互斥投票)"]
-    CITYPILOT["出行场景层 · CITYPILOT (预算单源计算 / 路线统计 / 雨备生成)"]
-    GIT["类 Git 版本内核 (Commit / ShortHash / Diff / 分支 / 非破坏回滚)"]
+    BC_SCH["schedule · 个人日程防撞与复盘偏好提取"]
+    BC_INT["intake · 引导式问答状态机与约束集归类"]
+    BC_CON["consensus · 群体差异分级与互斥投票归约"]
+    BC_ITN["itinerary · 预算单一事实源与路线统计"]
+    BC_VER["versioning · 不可变提交、分支与无损回滚"]
+    BC_VAL["validation · 时间 / 预算 / 地点硬约束校验"]
   end
 
-  subgraph Server["端云协同服务 (apps/server · Fastify + Node SQLite + WS)"]
-    API["REST API + JWT 鉴权 + 成员越权拦截 + WebSocket 房间广播"]
-    NEXUS["底层引擎 · NEXUS (Planner + 路线/预算/社交/天气 4并行Agent + 冲突校验)"]
-    ADAPT["外部能力适配层 · DeepSeek(OpenAI兼容) / Tavily搜索 / Open-Meteo / 规则兜底"]
-    SQLITE[("Node 24 node:sqlite (WAL 模式 + 原子事务)")]
+  subgraph Server["服务端应用层 (apps/server · Fastify + Node 24)"]
+    GW["REST API 网关 + JWT 鉴权 + 成员权限守卫"]
+    WS["WebSocket 房间广播中心 (心跳 / 序号 / 断线补拉)"]
+    ORCH["多智能体规划编排器 (Planner -> 4并行子代理 -> 校验修正回路)"]
+    EXT["外部能力适配层 (OpenAI兼容LLM / 搜索与链接解析 / Open-Meteo / 规则引擎)"]
+    DB[("Node SQLite (WAL + 外键约束 + 原子事务)")]
   end
 
-  UI <-->|"ConstraintSet / PlanCommit / ChangeEvent"| API
-  UI --> SYS
-  UI --> Domain
-  API --> NEXUS
-  API --> Domain
-  NEXUS --> ADAPT
-  API <--> SQLITE
+  UI --> STATE
+  UI --> BRIDGE
+  STATE <-->|"REST + WS"| GW
+  STATE <-->|"实时事件流"| WS
+  STATE --> Domain
+  GW --> ORCH
+  GW --> Domain
+  GW --> WS
+  ORCH --> EXT
+  ORCH --> Domain
+  GW <--> DB
 ```
 
-### 层级职责与技术落点
-
-| 层级 | 来源方向 | 代码目录 | 核心职责 |
-| :--- | :--- | :--- | :--- |
-| **产品壳** | LifeOS | `apps/mobile` | 单手操作交互、个人账号与隐私控制、系统能力桥接、数据源诚实标识 |
-| **底层引擎** | NEXUS | `apps/server/src/nexus` | 目标拆解、多智能体并行规划、冲突校验与异常局部重规划、模型可替换 |
-| **个人日常层** | DAYFLOW | `packages/domain/src/dayflow` | 个人日程与可用时段管理、系统日历避撞、历史复盘沉淀为可复用约束 |
-| **社交协同层** | MINDMAP | `packages/domain/src/mindmap` | 个人 4 题 & 群聊 3 题结构化追问、同字段集合差异比对、二选一原子投票与暂存挂起 |
-| **出行场景层** | CITYPILOT | `packages/domain/src/citypilot`<br>`packages/domain/src/versioning` | 真实站点路线拓扑、预算单源派生、天气感知与 `plan-b` 雨备分支、类 Git 版本管理 |
+### 各层职责边界
+1. **客户端应用层（`apps/mobile`）**：聚焦单手交互体验、本地凭证安全存储、离线/弱网友好提示、敏感操作二次确认以及手机设备能力调用。不持有第三方 AI 密钥，不执行权威计票或版本持久化。
+2. **共享领域内核（`packages/domain`）**：封装 6 个高内聚纯函数子域。所有函数无 I/O、无全局可变态、输入输出均可序列化，天然支持高覆盖率属性测试与边界测试。
+3. **服务端应用层（`apps/server`）**：负责用户鉴权与好友关系、活动房间访问控制、多智能体异步编排、事务落库与 WebSocket 实时分发。
 
 ---
 
-## 二、八步核心闭环端云时序
+## 三、数据库建模与事务一致性
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor U1 as 发起人 (Mobile)
-  participant API as Fastify + WS Server
-  participant NX as NEXUS 多智能体引擎
-  actor U2 as 同行好友 (Mobile)
+后端直接采用 **Node.js 24 原生 `node:sqlite`（`DatabaseSync`）**，启动时强制启用：
+- `PRAGMA journal_mode = WAL;`（读写并发不互锁）
+- `PRAGMA foreign_keys = ON;`（外键级联一致性）
+- `PRAGMA busy_timeout = 5000;`（并发写入优雅排队）
 
-  U1->>API: 1. 输入目标 + 完成 Grill Me 4 题追问 (多选+自填)
-  API->>NX: 2. 组装 ConstraintSet 交给 Planner 拆解
-  NX->>NX: 3. 并行调用 路线/预算/社交/天气 4 个 Agent
-  NX->>NX: 4. ConflictValidator 校验时间/预算/地点，不合格自动重规划
-  NX-->>API: 返回 PlanSnapshot + NexusTrace + DataProvenance
-  API-->>U1: 落库生成 v1 Commit 并推送前端展示
-  U1->>API: 5. 邀请好友入群 (真实好友 / 复制邀请码)
-  U2->>API: 6. 加入群聊并完成群内 3 题协同问答
-  API->>NX: 自动执行同字段集合比对 (真冲突 vs 伪冲突)
-  API-->>U1: WS 广播差异卡 (真冲突带二选一投票，伪冲突标可兼容)
-  API-->>U2: WS 同步差异卡
-  U1->>API: 7. 成员二选一互斥投票 + 全员确认折中项 (事务原子更新)
-  API-->>U1: 暂存变更转正为新版本 Commit (如 v3) + 自动拆分待办提醒
-  U1->>API: 8. 触发天气预警 / 回滚对比 / 切 plan-b 分支 / 活动复盘沉淀
-  API-->>U1: 非破坏回滚与全站预算/待办计数即时同步
-```
-
----
-
-## 三、数据模型与 SQLite ER 设计
-
-后端采用 **Node.js 24 原生内置 `node:sqlite`（`DatabaseSync`）**，开启 `PRAGMA journal_mode = WAL` 与 `PRAGMA foreign_keys = ON`，零外部数据库安装与 C++ 编译依赖，单事务内保障投票互斥与版本切换原子性。
+### 核心实体关系（ER）
 
 ```mermaid
 erDiagram
-  USERS ||--o{ FRIEND_REQUESTS : sends_receives
-  USERS ||--o{ FRIENDSHIPS : has
+  USERS ||--o{ FRIEND_REQUESTS : initiates
+  USERS ||--o{ FRIENDSHIPS : connects
   USERS ||--o{ ACTIVITIES : owns
-  ACTIVITIES ||--o{ ACTIVITY_MEMBERS : contains
-  USERS ||--o{ ACTIVITY_MEMBERS : joins
-  ACTIVITIES ||--o{ PLAN_COMMITS : versions
+  ACTIVITIES ||--o{ ACTIVITY_MEMBERS : enrolls
+  USERS ||--o{ ACTIVITY_MEMBERS : participates
+  ACTIVITIES ||--o{ PLAN_COMMITS : snapshots
   ACTIVITIES ||--o{ PENDING_PROPOSALS : stages
-  ACTIVITIES ||--o{ AI_MESSAGES : records
-  ACTIVITIES ||--o{ GROUP_MESSAGES : chats
-  ACTIVITIES ||--o{ GROUP_GRILL_ANSWERS : collects
-  ACTIVITIES ||--o{ CONFLICTS : detects
-  CONFLICTS ||--o{ VOTE_GROUPS : negotiates
-  VOTE_GROUPS ||--o{ VOTE_BALLOTS : casts
+  ACTIVITIES ||--o{ AI_MESSAGES : logs
+  ACTIVITIES ||--o{ GROUP_MESSAGES : exchanges
+  ACTIVITIES ||--o{ GROUP_ANSWERS : gathers
+  ACTIVITIES ||--o{ CONFLICTS : surfaces
+  CONFLICTS ||--o{ VOTE_GROUPS : resolves
+  VOTE_GROUPS ||--o{ VOTE_BALLOTS : tallies
   ACTIVITIES ||--o{ TODOS : tracks
 
   USERS {
@@ -107,15 +100,18 @@ erDiagram
     text password_hash
     text nickname
     text avatar_color
+    text bio
     text privacy_settings_json
-    text dayflow_json
+    text schedule_json
     text preferences_json
     text recaps_json
+    text created_at
   }
 
   ACTIVITIES {
     text id PK
     text title
+    text category
     text date_label
     text city
     integer budget_cap
@@ -124,6 +120,17 @@ erDiagram
     text active_branch
     text active_commit_id
     text latest_main_commit_id
+    integer event_seq
+    text created_at
+  }
+
+  ACTIVITY_MEMBERS {
+    text activity_id PK
+    text user_id PK
+    text role
+    integer confirmed
+    text constraints_json
+    text joined_at
   }
 
   PLAN_COMMITS {
@@ -133,6 +140,7 @@ erDiagram
     text short_hash
     text parent_id
     text branch_name
+    text author_id FK
     text author_name
     text message
     text diff_json
@@ -141,76 +149,108 @@ erDiagram
     text created_at
   }
 
+  PENDING_PROPOSALS {
+    text id PK
+    text activity_id FK
+    text title
+    text summary
+    text proposed_patch_json
+    text approver_ids_json
+    text required_member_ids_json
+    text status
+    text created_at
+  }
+
   VOTE_BALLOTS {
     text id PK
     text vote_group_id FK
-    text user_id
+    text user_id FK
     text option_id
     text updated_at
   }
+
+  TODOS {
+    text id PK
+    text activity_id FK
+    text title
+    text detail
+    text due_label
+    text due_at_iso
+    text remind_offset
+    text assignee_name
+    integer is_soon
+    integer done
+    integer snooze_count
+    text created_at
+  }
 ```
 
-### 关键数据表约束要点
-- **`users`**：`phone` 与 `email` 各自唯一索引，允许手机号或邮箱任一方式注册；密码经 `crypto.scrypt` 加 16 字节随机盐存储。
-- **`plan_commits`**：**不可变表**（只追加 `INSERT`，不执行 `UPDATE`/`DELETE` 历史快照）；字段 `snapshot_json` 完整保存该版本的站点、接驳、预算明细、总距离、强度与天气备注。
-- **`pending_proposals`**：保存尚未全员同意的折中项（含 `approver_ids_json` 与 `required_member_ids_json`）；仅当全员确认后，在事务内将其应用并插入一条新的 `plan_commits` 记录，同时标记提案状态为 `merged`。
-- **`vote_ballots`**：强制 `UNIQUE(vote_group_id, user_id)` 复合唯一约束，从数据库物理层面杜绝同一人在互斥二选一投票组中同时投满两个对立选项。
-- **`activity_members`**：记录每个真实用户在活动内的角色（`owner` / `member`）、确认状态与授权共享的个人约束摘要。
+### 关键并发与完整性约束
+- **用户凭证**：`phone` 与 `email` 独立建唯一索引（允许二选一注册）；口令以 `crypto.scrypt` 加 16 字节随机盐派生存储。
+- **活动访问隔离**：除登录注册与健康检查外，一切活动下属路由统一经过 `requireActivityMember` 守卫，核验 `(activity_id, user_id)` 存在于 `activity_members`。
+- **互斥投票唯一性**：`vote_ballots` 强制 `UNIQUE(vote_group_id, user_id)`，投票、改选、撤票均在单个 `BEGIN IMMEDIATE ... COMMIT` 事务内执行，彻底杜绝并发双投或计数漂移。
+- **事件单调序号**：`activities.event_seq` 在每次房间状态变更事务中原子自增并随 WebSocket 广播，客户端借此识别乱序消息与断线重连后的增量补拉点。
 
 ---
 
-## 四、NEXUS 多智能体引擎与双模降级设计
+## 四、多智能体规划编排与熔断降级
 
-### 1. 编排流水线
-1. **PlannerAgent**：结合用户目标文本、个人 4 题 Grill Me 答案（含自填长尾句语义归类）、DAYFLOW 个人日程与历史习惯，产出标准 `ConstraintSet`（显式区分 `mustHave` 硬约束与 `niceToHave` 软偏好），拆分 4 个并行任务。
-2. **四方并行执行（`Promise.all`）**：
-   - **RouteAgent（路线）**：规划景点/餐厅顺序、公共交通线路与**乘车方向防坐反提示**、估算分段耗时与总移动距离；
-   - **BudgetAgent（预算）**：逐项估算餐饮、门票（支持学生票优化）、交通与机动余量；
-   - **SocialAgent（社交）**：融合群内多人偏好与忌口（例如不辣、怕晒、体力一般、想拍照）；
-   - **WeatherAgent（天气）**：调用免 Key 的 **Open-Meteo** 实时天气预报获取目标日期降雨概率与气温；若存在降雨风险，自动预生成 `plan-b` 雨备方案骨架。
-3. **ConflictValidator（硬校验与自动重规划）**：
-   - 校验项：① 站点时段无重叠倒挂；② `computeBudgetSummary(snapshot).perPersonTotal <= budgetCap`；③ 站点间移动耗时合理且不碰撞发起人 DAYFLOW 忙碌时段。
-   - 若校验不通过（例如初版超预算），记录一次校验轨迹并自动触发一轮局部重规划（或显式返回可对比的初版与优化版）。
+### 1. 编排执行流水线
 
-### 2. 统一可替换模型层与攻略搜索层
-- **LLMProvider 抽象**：基于标准 OpenAI Chat Completions JSON 协议封装，通过 `.env` 的 `LLM_BASE_URL`、`LLM_MODEL`、`DEEPSEEK_API_KEY` 默认接入 **DeepSeek**，改配置即可零代码切换至通义千问（Qwen）或豆包。
-- **攻略来源（严守答辩口径，不走爬虫）**：
-  - 路线 A：配置 `TAVILY_API_KEY` 后调用 Tavily Search API 按关键词检索公开攻略标题与正文摘要，交由 DeepSeek 按严格 JSON Schema 汇总为站点与预算建议；
-  - 路线 B：用户在 AI 对话框粘贴小红书/抖音/网页链接与附注，服务端安全解析链接元信息并交由 DeepSeek 结构化提取，不模拟登录、不绕过风控、不爬站。
-- **双模无感降级**：未配置 Key、额度耗尽、网络超时（`15s`）或 JSON 校验失败时，无缝回退到确定性高保真规则引擎，并通过 `provenance.source = 'rule-engine'` 诚实告知前端。
+```mermaid
+flowchart LR
+  IN["目标 + 引导式追问答案 + 个人日程偏好"] --> PLANNER["Planner 任务拆解"]
+  PLANNER --> R["Route 子代理\n路线顺序与换乘"]
+  PLANNER --> B["Budget 子代理\n分项费用估算"]
+  PLANNER --> S["Preference 子代理\n群体偏好与忌口融合"]
+  PLANNER --> W["Weather 子代理\nOpen-Meteo 实时预报"]
+  R --> MERGE["方案整合器"]
+  B --> MERGE
+  S --> MERGE
+  W --> MERGE
+  MERGE --> VAL{"确定性约束校验器\n时间 / 预算 / 地点 / 日程"}
+  VAL -->|"未通过 (最多重规划 1 次)"| REPAIR["局部定向修正"]
+  REPAIR --> VAL
+  VAL -->|"通过 / 标明残余告警"| OUT["标准 PlanSnapshot + 执行轨迹 + 来源元信息"]
+```
 
----
-
-## 五、类 Git 版本引擎与预算单源一致性设计
-
-### 1. 预算单一事实源（Budget SSOT）
-`packages/domain/src/citypilot/budget.ts` 暴露唯一计算函数 `computeBudgetSummary(snapshot)`：
-- **输入**：当前生效版本的 `PlanSnapshot.budgetLines`（餐饮明细、门票明细、交通明细）与 `budgetCap`（人均上限，如 `¥300`）。
-- **输出**：
-  - `foodTotal`、`ticketTotal`、`transportTotal`
-  - `perPersonTotal = foodTotal + ticketTotal + transportTotal`
-  - `remaining = budgetCap - perPersonTotal`（负值即超支额，自动触发超支警示）
-  - `isOverBudget = remaining < 0`
-  - 各分项占比宽度 `foodPct`、`ticketPct`、`transportPct`、`bufferPct`
-- **强一致保证**：首页总览、行程头标、行程预算明细条、版本历史对比均直接读取该派生值，绝不各自维护独立金额字段。
-
-### 2. 类 Git 版本状态机
-- 每个活动维护 `activeBranch`（`main` | `plan-b`）、`activeCommitId`、`latestMainCommitId`。
-- **回滚（`rollbackToCommit`）**：不删任何新版本，只切换 `activeCommitId`；前端检测到 `activeBranch === 'main' && activeCommitId !== latestMainCommitId` 时，自动在行程页与版本历史页顶部显示「已回滚至历史版本 · 一键恢复最新版」。
-- **双分支切换（`switchBranch`）**：`main` 与 `plan-b` 各自维护独立 Commit 链，切到 `plan-b` 立即应用雨天重排行程，切回 `main` 恢复原方案零损耗。
-- **字段级 Diff（`diffPlanSnapshots`）**：自动比较父子快照的人均花费、总移动距离、强度、变更站点与新增执行清单，生成带 `+` / `−` / `=` 符号的对比行。
+### 2. 模型可替换性与合规外部信息接入
+- **统一 LLM 适配层（`LLMProvider`）**：基于标准 OpenAI Chat Completions 协议实现，默认指向 DeepSeek，通过配置 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_PROVIDER_NAME` 可零代码切换至任意兼容服务。所有规划输出要求结构化 JSON，并经 Zod Schema 严格反序列化。
+- **攻略检索与链接解析**：
+  - 配置公开搜索 API Key（如 Tavily）时，先按城市与活动主题检索公开网页摘要，再由模型归纳为标准站点候选；
+  - 用户在对话中粘贴外部攻略链接时，服务端仅读取页面公开标题/描述等元信息并结合用户附注做结构化提炼，绝不编写越权爬虫。
+- **实时气象与路线**：
+  - 气象默认调用免 Key 的 **Open-Meteo** 公开接口按坐标与日期拉取降水概率、温度范围；检测到高降雨概率时，自动触发应急分支（`plan-b`）草案生成；
+  - 路线支持可选高德 Web 服务地理编码/路径接口，未配置时使用本地结构化路线计算兜底。
+- **熔断与诚实降级**：任意外部调用设置显式超时（模型 `15s`、检索/气象 `6s`）。未配置 Key、超时、配额耗尽或结构校验失败时，编排器自动切换确定性规则引擎生成完整可用方案，并如实将 `provenance.source` 置为 `rule-engine`。
 
 ---
 
-## 六、移动端系统能力集成与 OPPO 复赛扩展桥接
+## 五、类 Git 版本内核与单源预算机制
 
-所有原生能力统一封装在 `apps/mobile/src/system/`，并自带 `Platform.OS === 'web'` 降级：
+### 1. 不可变版本模型
+- **提交（Commit）**：每次方案初始化、协商提案转正或 AI 局部重排，均通过 `commitPlanVersion` 生成一条不可变记录，包含 6 位确定性短哈希（`shortHash`）、父提交指针（`parentId`）、所属分支（`branchName`）、提交人、变更摘要、自动计算的字段级 Diff（`add` / `del` / `same`）以及完整 `PlanSnapshot`。
+- **双分支隔离**：主干 `main` 承载常规方案，应急分支 `plan-b` 从指定主干节点分叉，两条分支拥有独立演进历史；用户可随时在两分支间切换，互不覆盖。
+- **暂存区（Staging）**：协商中尚未达成约定确认人数的修改停留在 `pending_proposals`；只有达到确认阈值后，服务端才在事务内将其转化为正式 Commit 并推进分支指针。
+- **非破坏性回滚**：回滚历史版本不删除任何后续提交，仅更新 `active_commit_id`；只要 `active_branch === 'main'` 且 `active_commit_id !== latest_main_commit_id`，界面即提供「撤销回滚 / 恢复最新」入口。
 
-| 系统能力 | 封装文件 | 实现机制 | 用户可控门禁与降级 |
-| :--- | :--- | :--- | :--- |
-| **本地定时通知** | `notifications.ts` | `expo-notifications` 调度待办提醒 | 隐私设置可随时关闭；Web 端降级为应用内顶部提醒横幅 |
-| **系统日历读写** | `calendar.ts` | `expo-calendar` 读取忙碌时段（DAYFLOW）与写入最终行程 | 写入前必弹 `ConfirmSheet` 授权；拒绝权限或 Web 端仅读写应用内日程 |
-| **混合路线与导航** | `maps.ts` | 离线 SVG 矢量拓扑图 + 可选高德 WebView + `Linking.openURL` 唤起高德/百度/系统地图 | 无高德 Key 时默认完整可用的交互矢量拓扑图 |
-| **剪贴板与系统分享** | `share.ts` | `expo-clipboard` + RN `Share.share` | 复制邀请文案后立即回显「已复制」，失败提供手动复制兜底 |
-| **OPPO 开放能力预留** | `oppoBridge.ts` | 抽象 `OppoNfcTapShareBridge`（碰一碰入群）、`OppoHealthBridge`（步数体力参考）、`OppoInterconnectBridge`（跨端同步） | 当前返回 `status: 'adapter-ready-awaiting-native-build'`，绝不伪造硬件回调；复赛接 OPPO 原生构建直接替换实现 |
-| **隐私导出与删除** | `privacy` 模块 | 导出当前用户全部活动/版本/待办为完整 JSON；支持一键永久删除指定活动全部关联表记录 | 删除前强制二次确认弹窗，删除后立即清空本地与服务端关联数据 |
+### 2. 预算单一事实源（Budget SSOT）
+`packages/domain/src/itinerary/budget.ts` 提供唯一权威计算入口 `deriveBudgetSummary(snapshot)`：
+- 遍历 `snapshot.budgetLines` 按类别（`food`、`ticket`、`transport`）聚合分项小计；
+- 计算 `perPersonTotal = foodTotal + ticketTotal + transportTotal`、`remaining = snapshot.budgetCap - perPersonTotal`、`isOverBudget = remaining < 0` 以及四段可视化占比；
+- 客户端首页摘要、行程头标、预算仪表盘与版本对比卡片统一消费该派生结果，在架构上根除跨页金额不一致的可能。
+
+---
+
+## 六、移动端设备能力集成与隐私可控设计
+
+所有原生能力统一封装在 `apps/mobile/src/system/` 并提供跨端（iOS / Android / Web）安全降级：
+
+| 能力模块 | 技术方案 | 权限与降级策略 |
+| :--- | :--- | :--- |
+| **本地提醒调度** | `expo-notifications` | 在隐私中心可随时开关；用户拒权或 Web 端自动降级为应用内顶部提醒条 |
+| **系统日历协同** | `expo-calendar` | 读取空闲时段仅在本地或经授权后用于避撞校验；写入最终行程前强制弹出确认窗 |
+| **混合路线与导航** | 离线 SVG 矢量拓扑图 + 可选高德 WebView + 系统深度链接 | 无在线地图 Key 时默认展示完整交互拓扑图；支持一键拉起高德/百度/系统原生地图导航 |
+| **邀请分享** | `expo-clipboard` + 系统 `Share` API | 真实写入系统剪贴板并给出明确状态反馈，支持拉起系统原生分享面板 |
+| **可扩展设备桥接** | `deviceBridge.ts` 抽象接口（NFC 近场碰一碰、穿戴运动健康参考、跨设备互联） | 保持纯接口抽象与诚实能力探测（未集成对应原生构建时明确返回不可用状态，不伪造回调），便于后续接入手机厂商原生 SDK |
+| **隐私导出与擦除** | `/api/v1/privacy/export` 与级联删除接口 | 用户可随时导出自己参与的全部结构化 JSON 档案，或经二次确认后永久删除发起的活动及所有关联记录 |

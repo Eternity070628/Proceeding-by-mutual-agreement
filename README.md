@@ -1,48 +1,55 @@
-# 合意成行 · AGREE · THEN GO
+# 合意成行 · AgreeThenGo
 
-> AI 帮一群人把各自的时间、预算和偏好，协商成一个大家都接受的方案——先合意，再成行。  
-> 第二十届全国大学生软件创新大赛 · 赛题二「AI 融入日常」参赛作品
+一款面向 3–8 人小群体活动（周末出游、聚餐、团建、短途行等）的移动端协同决策与行程执行应用。
 
-## 五层架构（分层合，非平铺合）
+群聊擅长闲聊，但不擅长收敛决策。**合意成行**将群体出行中最容易失控的环节——分散的偏好收集、隐蔽的利益分歧、反复推翻的行程修改、以及确认后无人跟进的琐事——重构为一套结构化、可追溯、可随时回滚的移动端协作流。
 
-- **LifeOS（产品壳）**：`apps/mobile` — React Native + Expo Router 移动端 App（全新「清爽现代旅志风」UI，悬浮胶囊导航 + 渐变 AI 球 + 混合路线图 + 视觉 Git 轨道图）。
-- **NEXUS（底层多智能体引擎）**：`apps/server/src/nexus` — 中央 Planner + 路线/预算/社交/天气 4 个并行 Agent + 冲突校验模块；支持 DeepSeek（OpenAI 兼容可替换）+ Tavily 搜索/链接解析 + Open-Meteo 实时天气 + 确定性规则引擎无感降级。
-- **DAYFLOW（个人日常层）**：`packages/domain/src/dayflow` — 个人日程防撞、偏好沉淀、复盘更新与系统日历授权联动。
-- **MINDMAP（社交协同层）**：`packages/domain/src/mindmap` — 单人 4 题 & 群聊 3 题 Grill Me 结构化追问、真/伪冲突差异识别、二选一原子互斥投票与暂存待确认区。
-- **CITYPILOT（出行场景与类 Git 版本层）**：`packages/domain/src/citypilot` & `versioning` — 单源预算汇总器、双分支（`main` / `plan-b`）、短哈希、Diff 增删对比与非破坏性回滚/撤销回滚。
+## 核心能力
 
-## 快速启动
+- **结构化引导式需求采集**：通过渐进式多选与自由补充，把模糊的活动想法转化为带硬约束（时间窗、预算上限、忌口）和软偏好的标准约束集，并支持解析外部攻略链接。
+- **多智能体协同规划与自校验**：服务端将规划任务拆分为路线、预算、群体偏好与实时气象四个并行子任务，汇合后经确定性约束校验器检查时间重叠、预算溢出与个人日程冲突，异常时自动局部修正；无外部模型 Key 或断网时无缝回退本地规则引擎，并向用户透明标注信息来源。
+- **群内协同问答与冲突分级**：群成员围绕关键决策项各自作答，系统自动归并同维度答案，严格区分「必须表决的互斥冲突」与「可同时满足的表面差异」，配合数据库事务级互斥投票避免重复计票与拉扯。
+- **不可变版本链与双分支应急管理**：每一次方案生成、协商转正或条件重排都会沉淀为带短哈希与字段级 Diff 的不可变快照；支持独立维护常规主分支（`main`）与应急备选分支（`plan-b`），支持非破坏性回滚与一键恢复，且全站预算金额始终由当前生效快照单一派生。
+- **执行闭环与设备能力协同**：确认后的方案自动拆解为带负责人、截止节点与本地推送提醒的执行清单，支持授权读取/写入手机系统日历、外部地图一键导航以及完整的个人隐私控制与数据导出/删除。
+
+## 工程结构
+
+```text
+Proceeding-by-mutual-agreement/
+├── packages/domain/   # 纯 TypeScript 零框架依赖领域内核（约束、冲突、投票、预算、版本控制）
+├── apps/server/       # Fastify + Node SQLite (WAL) + WebSocket 实时协同与多智能体服务
+├── apps/mobile/       # React Native + Expo Router 原生移动端应用
+└── docs/              # 完整工程设计、契约、视觉与质量保障文档
+```
+
+## 快速开始
 
 ```bash
-# 1. 安装依赖
+# 安装工作区依赖
 npm install
 
-# 2. 复制环境变量（无需 Key 即可开箱运行，填入 DEEPSEEK_API_KEY 自动升级真实大模型）
+# 准备服务端配置（所有外部 API Key 均为可选，未配置时自动启用本地规则兜底）
 cp .env.example apps/server/.env
 
-# 3. 运行全量类型检查与自动化验收测试
+# 运行静态类型检查与全量自动化测试
 npm run typecheck
 npm run test
 
-# 4. 启动后端服务（http://localhost:4000）
+# 启动后端 API 与 WebSocket 服务
 npm run dev:server
 
-# 5. 新开终端启动移动端（手机 Expo Go 扫码或浏览器移动视图预览）
+# 启动移动端（支持手机 Expo Go 真机调试或浏览器移动视口预览）
 npm run dev:mobile
-# 或直接打开 Web 移动预览：
 npm run dev:web
 ```
 
-## 项目工程文档索引
+## 文档导航
 
-在编写任何业务代码前，团队全员（含 AI 助手）请先对齐以下 6 份核心文档：
-
-| 文档 | 用途 | 主要读者 |
-| :--- | :--- | :--- |
-| [docs/DEVELOPMENT_RULES.md](./docs/DEVELOPMENT_RULES.md) | 统一开发规则、四条赛题硬红线、TS/命名规范、五大业务不变量与 Git/PR 准入 | **全员必读** |
-| [docs/TEAM_DIVISION.md](./docs/TEAM_DIVISION.md) | 1–4 号职责清单、独占目录边界、模块交接契约与四阶段里程碑 | **全员必读** |
-| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 五层系统架构、SQLite ER 图、NEXUS 多智能体双模降级、类 Git 引擎与 OPPO 桥接预留 | 2 / 3 / 4 号 & 技术报告 |
-| [docs/API_SPEC.md](./docs/API_SPEC.md) | 全量 REST API、WebSocket 实时事件协议、错误码与共享 TypeScript 契约 | 2 / 3 / 4 号联调契约 |
-| [docs/UI_DESIGN_SPEC.md](./docs/UI_DESIGN_SPEC.md) | 全新「清爽现代旅志风」色板 Token、12 页信息架构与组件 Props 契约 | **1 号主责** / 2、3、4 号消费 |
-| [docs/TEST_ACCEPTANCE_PLAN.md](./docs/TEST_ACCEPTANCE_PLAN.md) | 核心验收清单、自动化测试矩阵、答辩实操流程与真实验证记录表 | **全员冻结验收** |
-
+| 文档 | 内容定位 |
+| :--- | :--- |
+| [docs/DEVELOPMENT_RULES.md](./docs/DEVELOPMENT_RULES.md) | 团队研发准则、架构红线、代码规范、核心业务不变量与 Git 协作流程 |
+| [docs/TEAM_DIVISION.md](./docs/TEAM_DIVISION.md) | 四人研发泳道分工、目录所有权边界、跨模块契约与迭代交付定义 |
+| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 系统分层架构、限界上下文、数据库 Schema、多智能体流水线与版本内核设计 |
+| [docs/API_SPEC.md](./docs/API_SPEC.md) | REST 接口协议、WebSocket 实时同步事件、错误码与共享 TypeScript 契约 |
+| [docs/UI_DESIGN_SPEC.md](./docs/UI_DESIGN_SPEC.md) | 「清爽现代旅志风」视觉设计系统、Token 规范、组件 Props 契约与全量页面交互 |
+| [docs/TEST_ACCEPTANCE_PLAN.md](./docs/TEST_ACCEPTANCE_PLAN.md) | 分层测试策略、不变量校验矩阵、故障降级用例、性能基线与发布检查单 |

@@ -1,110 +1,130 @@
-# 《合意成行 · AGREE · THEN GO》统一开发规则（v1.0）
+# 团队统一开发规范（Engineering & Coding Standards）
 
-> 本文档为四人团队（1 号 UI、2 号 AI/问答、3 号行程/版本、4 号协同/待办）及 AI 编程助手的**唯一权威开发契约**。所有代码合并至 `main` 前均须满足本规范，并直接对齐第二十届全国大学生软件创新大赛复赛「AI 辅助代码评测」对代码规范、模块划分与版本可追溯性的要求。
-
----
-
-## 一、总则与五条不可违反的硬红线
-
-1. **红线 1 · 五层单向依赖与标准传递物**
-   - 系统按 **LifeOS（产品壳）× NEXUS（多智能体引擎）× DAYFLOW（个人日常）× MINDMAP（社交协同）× CITYPILOT（出行场景）** 分层，层与层之间**只允许**传递三类共享结构：`ConstraintSet`（约束集）、`PlanSnapshot / PlanCommit`（候选方案与版本快照）、`ChangeEvent`（变更事件）。
-   - 依赖方向严格单向：`apps/mobile -> packages/domain`，`apps/server -> packages/domain`。
-   - 严禁 `packages/domain` 反向依赖 React Native / Expo / Fastify / SQLite；严禁 `apps/mobile` 直接引用 `apps/server` 源码或私自重复编写预算、投票、Diff 计算逻辑。
-
-2. **红线 2 · 数据诚实（严禁造假与爬虫）**
-   - 任何 AI 生成方案、联网搜索攻略、实时天气、规则兜底结果，都**必须附带 `DataProvenance` 对象并在 UI 上通过 `ProvenanceBadge` 诚实标注来源**（如 `DeepSeek 实时` / `Open-Meteo 实时天气` / `规则引擎兜底`）。
-   - 严禁伪造“已连接真实硬件/OPPO NFC 响应”、严禁写装饰性假满意度分数、严禁编写抖音/小红书爬虫代码（攻略仅走「搜索工具 API 或用户粘贴链接解析 + 大模型汇总」）。
-
-3. **红线 3 · 严禁面向演示数据硬编码（100% 通用真实产品）**
-   - 产品运行时代码与数据库**严禁内置写死的演示剧情、虚拟队友、模拟账号或硬编码金额**；所有活动、群成员、问答、差异识别、互斥投票、版本与待办均由真实注册用户动态创建与协作。
-   - 测试用例所需的样本数据仅允许存在于 `test/fixtures/` 目录并运行于隔离测试库中，禁止混入生产/运行期代码。
-
-4. **红线 4 · 用户可控与敏感操作确认门禁**
-   - 支付、订票、订餐、对外发消息、写入手机系统日历、共享个人日程给群成员、版本回滚、删除活动记录等敏感或高影响操作，**一律必须先经 `ConfirmSheet` 由用户本人显式确认**，系统绝不代付、不代订、不静默生效。
-   - 「我的 → 隐私与授权中心」必须保证通知、日程共享、偏好学习可随时一键关闭，且随时可导出 JSON 与彻底删除活动记录。
-
-5. **红线 5 · UI 样式与业务逻辑物理隔离**
-   - `apps/mobile/src/design-system/` 归 **1 号专职维护**。
-   - **2 / 3 / 4 号严禁在各自页面硬编码色值（如 `#2563EB`）、自造圆角阴影或覆盖基础组件样式**，必须统一调用 `theme.ts` Token 与 1 号导出的组件；确需新增变体或改版式，先提给 1 号统一补充。
+> 本规范面向全体研发成员及参与协作的 AI 编程助手，用于统一代码风格、守住系统核心不变量、降低四人并行开发的集成摩擦，并确保代码库具备长期可维护性与清晰的版本可追溯性。
 
 ---
 
-## 二、TypeScript 与代码质量规范
+## 一、核心工程红线
 
-### 1. 编译器严格度与类型卫生
-- 全仓统一 `tsconfig.base.json`：开启 `strict: true`、`noUncheckedIndexedAccess: true`、`noImplicitReturns: true`、`forceConsistentCasingInFileNames: true`。
-- **禁止使用 `any`**：外部输入（HTTP Body、LLM JSON、WS Payload）统一先标为 `unknown`，再经 **Zod Schema** 校验后进入业务逻辑。
-- **禁止 `@ts-ignore`**：万不得已须用 `@ts-expect-error` 并紧跟原因注释。
-- 导出接口与核心领域纯函数必须显式标注返回类型并附简洁 JSDoc。
+任何提交或代码评审若触犯以下底线，必须直接退回修改：
 
-### 2. 统一命名约定
+### 1. 模块依赖方向单向封闭
+```mermaid
+flowchart LR
+  MOBILE["apps/mobile (客户端)"] --> DOMAIN["packages/domain (纯TS领域内核)"]
+  SERVER["apps/server (服务与编排)"] --> DOMAIN
+```
+- `packages/domain` 必须保持**零运行时框架依赖**（不引入 React、React Native、Expo、Fastify、SQLite 或网络库），保证所有业务算法可在 Node 端、移动端和单元测试中同构复用。
+- 严禁 `apps/mobile` 直接引用 `apps/server` 的任何源码文件；前后端共享的一切类型、校验规则和纯计算逻辑必须下沉至 `packages/domain`。
 
-| 对象类型 | 命名风格 | 正例 | 反例 |
-| :--- | :--- | :--- | :--- |
-| 目录名 | `kebab-case` | `ai-grill/`, `itinerary-git/` | `aiGrill/`, `Itinerary_Git/` |
-| React 组件文件 & 组件名 | `PascalCase` | `BudgetBreakdownCard.tsx` | `budgetCard.tsx` |
-| Hooks 文件 & 函数名 | `use` + `PascalCase` | `useActivitySync.ts` | `activityHook.ts` |
-| 领域纯函数 / 工具模块 | `camelCase` | `gitEngine.ts` / `computeBudgetSummary` | `Git_Engine.ts` |
-| 常量 / 错误码 | `UPPER_SNAKE_CASE` | `VOTE_CONFLICT`, `MAX_BUDGET_CAP` | `voteConflict` |
-| SQLite 表名与列名 | `snake_case`（表名复数） | `plan_commits.short_hash` | `PlanCommit.shortHash` |
-| API & TS 对象字段 | `camelCase` | `shortHash`, `perPersonTotal` | `short_hash` |
+### 2. 严禁运行期硬编码业务数据或虚构状态
+- 运行期代码与默认数据库**不得预置任何写死的活动剧情、虚拟成员、测试账号或固定金额**；所有活动、群成员、消息、问答、投票、版本快照与待办均由真实用户操作产生。
+- 自动化测试所需的样本构造统一放在各包的 `test/fixtures/` 目录，且仅运行在隔离的内存库或临时目录数据库上。
 
-### 3. 复杂度与格式化底线
-- 单文件建议 `≤ 300` 行，超过时拆分为「页面容器 + 展示卡片 + `useXxx` Hook」，禁止千行巨石文件。
-- 单函数建议 `≤ 50` 行、条件嵌套 `≤ 3` 层，优先早返回（Early Return）。
-- 统一格式化：2 空格缩进、单引号、分号结尾、尾随逗号、行宽 100、UTF-8 无 BOM、LF 换行。
+### 3. 数据来源透明与合规边界
+- 任何由大模型推理、外部检索、气象接口或本地降级规则产生的结果，都必须附带结构化的 `DataProvenance` 元信息并在客户端诚实渲染来源标签。
+- 严禁针对无公开 API 的第三方内容平台编写爬虫、绕过登录墙或伪造设备硬件回调；外部攻略仅允许通过合法搜索 API 或用户主动提交的公开链接解析。
 
----
+### 4. 敏感操作必须显式确认且可撤回
+- 涉及对外发出内容、写入设备系统日历、共享个人空闲日程、回滚团队方案版本、删除活动或清空个人数据的操作，必须先通过统一的确认交互组件（`ConfirmSheet`）由用户明确授权。
+- 应用不代用户执行任何资金支付或第三方订票下单，仅在执行清单中跟踪提醒并引导用户本人完成。
 
-## 三、五大核心业务不变量开发守则
-
-1. **预算单一事实源（Budget SSOT）**
-   - 首页预算卡、行程头标、预算明细进度条、版本历史对比，必须全部由 `computeBudgetSummary(activeCommit.snapshot)` 实时派生。
-   - 严禁手算或硬编码展示金额；对任意活动、任意版本或分支切换与回滚，必须恒满足 `perPersonTotal === sum(budgetLines)`、`remaining === budgetCap - perPersonTotal`，且全站各入口数字严格一致。
-2. **类 Git 版本不可变与非破坏回滚**
-   - 已提交的 `plan_commits` 不可修改、不可删除；回滚仅移动 `active_commit_id` 与 `active_branch`，保留 `latest_main_commit_id`，保证「撤销回滚 / 恢复到最新版」随时可用。
-   - 未获全员确认的折中提案只能存于 `pending_proposals`，不得提前混入正式版本链。
-3. **二选一互斥投票原子一致性**
-   - 选票增减必须在 SQLite 单个事务内原子完成，以 `UNIQUE(vote_group_id, user_id)` 强制一人一票。
-   - 点击已选项 = 取消投票并减 1 票；改选同组另一项 = 原选项减 1 票、新选项加 1 票。
-4. **全站状态即时同步**
-   - 待办（增/删/改/完成/延后）、版本切换/回滚、群聊问答提交、互斥投票成功后，后端必须在同一次请求内经 WebSocket 广播，客户端统一刷新首页、子页与铃铛计数红点。
-5. **AI 强校验与双模无感降级**
-   - 移动端严禁直连大模型或内置任何第三方 API Key；全部走 `apps/server/src/nexus/`。
-   - LLM 输出必须过 Zod + `ConflictValidator` 校验；超时（`15s`）、异常或未配 Key 时自动切确定性规则引擎并标注 `provenance.source = 'rule-engine'`。
+### 5. 设计系统与业务代码物理隔离
+- `apps/mobile/src/design-system/` 由负责 UI 系统的成员独占维护。
+- 业务功能模块（`apps/mobile/src/features/*`）严禁出现裸写的十六进制色值、自定义阴影参数或随意覆盖基础控件样式；所有视觉属性必须消费 `theme.ts` 导出的语义 Token，样式拓展通过向 UI 负责人提需求统一迭代。
 
 ---
 
-## 四、移动端跨端兼容规范（React Native + Expo）
+## 二、TypeScript 与代码组织标准
 
-- 凡调用 `expo-notifications`、`expo-calendar`、`expo-secure-store`、`expo-clipboard`、外部地图拉起与 OPPO 桥接，**严禁在业务页面直接 import 原生包**，必须统一走 `apps/mobile/src/system/` 封装层，并内置 `Platform.OS === 'web'` 降级。
-- 所有可点击热区 `≥ 44×44pt`；所有金额、版本号、短哈希必须开启等宽数字排版（`tabular-nums`）；可滚动页面底部必须预留悬浮胶囊导航栏与 SafeArea 留白（`paddingBottom ≥ 104`）。
-- 所有输入表单必须有空值/非法格式中文拦截提示；所有异步区块须具备 Loading / Empty / Error + 重试三态。
+### 1. 严格类型约束
+全仓继承根目录 `tsconfig.base.json`，统一开启：
+- `strict: true`
+- `noUncheckedIndexedAccess: true`
+- `noImplicitReturns: true`
+- `isolatedModules: true`
+
+编写规范：
+- **禁用 `any`**：网络入参、数据库 JSON 字段、大模型返回体、WebSocket 消息均先视为 `unknown`，经 Zod Schema 校验与解析后再进入类型安全域。
+- **慎用类型断言**：禁止用 `as Foo` 掩盖结构不匹配；禁止使用 `@ts-ignore`，极特殊场景仅允许 `@ts-expect-error` 并附一行原因说明。
+- **清晰导出边界**：领域内核的对外函数和接口必须声明显式返回类型与简短职责注释。
+
+### 2. 命名规范
+
+| 类别 | 约定风格 | 示例 |
+| :--- | :--- | :--- |
+| 目录名 | `kebab-case` | `version-control/`, `auth-friends/` |
+| React 组件文件与符号 | `PascalCase` | `CommitGraphCard.tsx` / `CommitGraphCard` |
+| React Hooks | `use` + `PascalCase` | `useRealtimeRoom.ts` / `useRealtimeRoom` |
+| 普通 TS 模块与函数 | `camelCase` | `budgetCalculator.ts` / `deriveBudgetSummary` |
+| 常量与业务错误码 | `UPPER_SNAKE_CASE` | `DEFAULT_LLM_TIMEOUT_MS`, `VOTE_OPTION_INVALID` |
+| 数据库表与字段 | `snake_case`（表名用复数） | `plan_commits.short_hash` |
+| REST / WS 载荷字段 | `camelCase` | `shortHash`, `perPersonTotal` |
+
+### 3. 复杂度与可读性控制
+- **单文件控制**：建议控制在 `300` 行以内；超过阈值时按「容器页面 / 纯展示子组件 / 状态与请求 Hook / 纯工具函数」拆分。
+- **单函数控制**：单个函数体建议 `≤ 50` 行、分支嵌套 `≤ 3` 层，优先使用早返回（Guard Clauses）消除深层缩进。
+- **格式统一**：2 空格缩进、单引号、保留分号、行宽 100 字符、尾随逗号、UTF-8 编码、LF 行尾。
 
 ---
 
-## 五、Git 工作流、提交规范与 PR 准入
+## 三、系统核心业务不变量
 
-### 1. 分支规范
-- `main`：稳定主干，**禁止直接 push**，一律走 Pull Request 合并。
-- 四人特性分支：`feat/ui-<topic>`（1 号）、`feat/ai-<topic>`（2 号）、`feat/version-<topic>`（3 号）、`feat/collab-<topic>`（4 号）；缺陷修复 `fix/<scope>-<topic>`；文档 `docs/<topic>`。
+下列五项不变量受自动化测试强保护，破坏任一项均视为阻塞性缺陷：
 
-### 2. Commit Message（Conventional Commits）
-- 格式：`<type>(<scope>): <简洁变更说明>`
+1. **预算单一派生原则（Single Source of Truth）**
+   - 任何界面展示的人均花费、分项小计、剩余额度与超支状态，必须统一调用 `packages/domain` 的预算派生函数从**当前生效版本快照**实时计算。
+   - 严禁在数据库另存冗余总价字段，也严禁在前端页面各自做二次加减，确保无论发生何种版本切换、回滚或分支变更，总价恒等于各明细之和，各页面数字绝对同步。
+2. **版本快照不可变原则（Immutable History）**
+   - `plan_commits` 一旦写入即为永久只读快照，严禁就地改写或物理删除历史提交。
+   - 版本回滚仅调整活动的当前指针（`active_commit_id` 与 `active_branch`），同时保留主干最新指针（`latest_main_commit_id`），确保随时可以无损恢复。
+   - 尚在协商中、未达确认条件的提案保存在独立的暂存表（`pending_proposals`），绝不污染正式版本链。
+3. **投票互斥原子性原则（Atomic Exclusive Voting）**
+   - 互斥选项组的投票、改选与撤回必须在单个数据库事务内串行执行，由数据库层的 `(vote_group_id, user_id)` 唯一约束兜底一人一票。
+   - 客户端不得使用易漂移的本地自增/自减计数，应以服务端事务返回的新状态作为唯一权威源。
+4. **全端状态一致性原则（Realtime Propagation）**
+   - 凡影响群成员共享视图的写操作（群消息、成员加入、问答作答、投票、版本切换、待办变更），服务端在事务提交后必须立即通过 WebSocket 向房间广播事件，确保各在线端及本机跨页面红点/计数同步收敛。
+5. **AI 编排容错与降级原则（Resilient Orchestration）**
+   - 客户端严禁接触第三方大模型密钥或直连模型接口，一切推理请求必须经服务端编排层统一鉴权、限流、结构化校验与日志记录。
+   - 外部模型超时（默认 `15s`）、返回非法 JSON、限流或未配置密钥时，编排器必须自动切入确定性规则引擎完成输出，并通过约束校验器把关，保证核心协同链路永不因外部依赖不可用而中断。
+
+---
+
+## 四、移动端跨端与交互健壮性要求
+
+- **原生能力隔离**：通知调度、系统日历、剪贴板、安全密钥存储、外部地图跳转及厂商系统扩展桥接，全部收口于 `apps/mobile/src/system/`。业务层禁止直接 import 底层 Expo 原生包；所有封装方法必须自带 Web 环境降级分支与权限拒绝处理，确保 iOS、Android 与 Web 预览均零运行时崩溃。
+- **防误触与安全区**：全部可交互热区不小于 `44×44pt`；涉及金额、距离、时间与哈希值的文本统一启用等宽数字（`tabular-nums`）；滚动页面底部必须留足悬浮底栏与设备安全区高度。
+- **输入校验与状态完备**：所有提交动作均需前后端双端校验（空输入、非法格式给出明确中文引导）；任何异步数据块必须完整实现 Loading、Empty、Error（含重试）三种状态，禁止吞掉异常或直接向用户暴露底层英文栈信息。
+
+---
+
+## 五、Git 协作、提交与评审规范
+
+### 1. 分支管理
+- `main` 为受保护主干分支，始终保持可构建、可运行、测试全绿，禁止直接推送业务改动，必须通过 Pull Request 合并。
+- 特性开发基于最新 `main` 拉出短生命周期分支：
+  - `feat/<area>-<short-desc>`（新功能）
+  - `fix/<area>-<short-desc>`（缺陷修复）
+  - `refactor/<area>-<short-desc>`（重构）
+  - `docs/<short-desc>`（文档更新）
+
+### 2. 提交信息格式（Conventional Commits）
+统一采用 `<type>(<scope>): <简洁动词短语>`：
 - `type`：`feat` | `fix` | `refactor` | `style` | `test` | `docs` | `chore`
-- `scope`：`domain` | `ui` | `ai-grill` | `nexus` | `itinerary` | `git-engine` | `collab` | `todo` | `auth` | `system` | `infra`
-- 示例：`feat(git-engine): 实现非破坏性版本回滚与撤销恢复`
+- `scope`：`domain` | `ui` | `ai` | `nexus` | `itinerary` | `versioning` | `collab` | `todo` | `auth` | `system` | `infra`
+- 每次提交只包含一个逻辑内聚的改动单元，避免把格式调整、依赖升级与业务逻辑混在同一提交中。
 
-### 3. PR 合并自检清单
-- [ ] 未越界修改他人独占目录（尤其是 `design-system/`）。
-- [ ] `npm run typecheck` 与 `npm run test` 全绿。
-- [ ] 领域逻辑变更已补充单测，接口变更已同步更新 `docs/API_SPEC.md` 与共享类型。
-- [ ] UI 变更已在 `430×900` 移动视口校验无遮挡、无红屏警告，并附截图。
-- [ ] 未提交 `.env`、`*.db`、`*.sqlite*` 或任何真实 API Key。
+### 3. PR 合入前必检清单
+- [ ] 改动文件严格落在自身负责目录或已达成一致的共享契约范围内。
+- [ ] 本地运行 `npm run typecheck` 与 `npm run test` 全部通过。
+- [ ] 新增领域逻辑附带对应单元测试，新增或变更接口同步更新 `docs/API_SPEC.md`。
+- [ ] 涉及 UI 改动的 PR 在手机视口检查过布局与安全区，无遮挡和告警。
+- [ ] 确认未误提交 `.env`、数据库文件、临时日志或任何私钥/令牌。
 
 ---
 
-## 六、密钥安全与 AI 辅助编程记录规范
+## 六、配置安全与工程留痕
 
-- `.env`、`*.db*`、真实 Key 永久进入 `.gitignore`；新增环境变量须同步登记至 `.env.example` 并标注是否可选。
-- 对齐大赛附件 7《AI 辅助编程交互记录文档模板》：鼓励全员用 AI 提效，但严禁盲贴未经审查与测试的代码；涉及架构设计、NEXUS 编排、类 Git 引擎、核心缺陷排查的关键 Prompt 与审查结论，按模块随手归档留痕。
+- 所有敏感配置通过环境变量注入，`.env*` 与本地 SQLite 数据文件永久列入 `.gitignore`；任何新增环境变量必须同步在 `.env.example` 中补充字段名、默认值及是否可选的说明。
+- 依赖引入遵循最小化原则，新增第三方包需说明用途、包体影响与跨端（Android / iOS / Web）兼容性。
+- 使用 AI 辅助编码生成核心模块或排查疑难问题时，开发者须逐行审阅理解生成逻辑并编写针对性验证用例，严禁未经验证直接合并；关键设计决策与排查结论按需记录在 PR 描述或工程变更日志中。
