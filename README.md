@@ -44,5 +44,5 @@ npm run dev:web
 | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 五层系统架构、SQLite ER 图、NEXUS 多智能体双模降级、类 Git 引擎与 OPPO 桥接预留 | 2 / 3 / 4 号 & 技术报告 |
 | [docs/API_SPEC.md](./docs/API_SPEC.md) | 全量 REST API、WebSocket 实时事件协议、错误码与共享 TypeScript 契约 | 2 / 3 / 4 号联调契约 |
 | [docs/UI_DESIGN_SPEC.md](./docs/UI_DESIGN_SPEC.md) | 全新「清爽现代旅志风」色板 Token、12 页信息架构与组件 Props 契约 | **1 号主责** / 2、3、4 号消费 |
-| [docs/TEST_ACCEPTANCE_PLAN.md](./docs/TEST_ACCEPTANCE_PLAN.md) | 计划书五大验收项、自动化测试矩阵、3 分钟答辩演示剧本与真实验证记录表 | **全员冻结验收** |
+| [docs/TEST_ACCEPTANCE_PLAN.md](./docs/TEST_ACCEPTANCE_PLAN.md) | 核心验收清单、自动化测试矩阵、答辩实操流程与真实验证记录表 | **全员冻结验收** |
 

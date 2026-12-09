@@ -58,7 +58,7 @@ sequenceDiagram
   actor U1 as 发起人 (Mobile)
   participant API as Fastify + WS Server
   participant NX as NEXUS 多智能体引擎
-  actor U2 as 同行好友 (Mobile / 演示队友)
+  actor U2 as 同行好友 (Mobile)
 
   U1->>API: 1. 输入目标 + 完成 Grill Me 4 题追问 (多选+自填)
   API->>NX: 2. 组装 ConstraintSet 交给 Planner 拆解
@@ -121,7 +121,6 @@ erDiagram
     integer budget_cap
     text invite_code UK
     text owner_id FK
-    integer is_demo
     text active_branch
     text active_commit_id
     text latest_main_commit_id
@@ -156,7 +155,7 @@ erDiagram
 - **`plan_commits`**：**不可变表**（只追加 `INSERT`，不执行 `UPDATE`/`DELETE` 历史快照）；字段 `snapshot_json` 完整保存该版本的站点、接驳、预算明细、总距离、强度与天气备注。
 - **`pending_proposals`**：保存尚未全员同意的折中项（含 `approver_ids_json` 与 `required_member_ids_json`）；仅当全员确认后，在事务内将其应用并插入一条新的 `plan_commits` 记录，同时标记提案状态为 `merged`。
 - **`vote_ballots`**：强制 `UNIQUE(vote_group_id, user_id)` 复合唯一约束，从数据库物理层面杜绝同一人在互斥二选一投票组中同时投满两个对立选项。
-- **`activity_members`**：包含 `is_simulated`（0 = 真实用户，1 = 演示模拟队友），在所有 API 响应中显式透传给前端做诚实标注。
+- **`activity_members`**：记录每个真实用户在活动内的角色（`owner` / `member`）、确认状态与授权共享的个人约束摘要。
 
 ---
 
@@ -190,14 +189,14 @@ erDiagram
 - **输出**：
   - `foodTotal`、`ticketTotal`、`transportTotal`
   - `perPersonTotal = foodTotal + ticketTotal + transportTotal`
-  - `remaining = budgetCap - perPersonTotal`（负值即超支额，如 `v1` 为 `-37`）
+  - `remaining = budgetCap - perPersonTotal`（负值即超支额，自动触发超支警示）
   - `isOverBudget = remaining < 0`
   - 各分项占比宽度 `foodPct`、`ticketPct`、`transportPct`、`bufferPct`
 - **强一致保证**：首页总览、行程头标、行程预算明细条、版本历史对比均直接读取该派生值，绝不各自维护独立金额字段。
 
 ### 2. 类 Git 版本状态机
 - 每个活动维护 `activeBranch`（`main` | `plan-b`）、`activeCommitId`、`latestMainCommitId`。
-- **回滚（`rollbackToCommit`）**：不删任何新版本，只切换 `activeCommitId`；前端检测到 `activeBranch === 'main' && activeCommitId !== latestMainCommitId` 时，自动在行程页与版本历史页顶部显示「已回滚至 `vX` · 一键恢复最新版 `v3`」。
+- **回滚（`rollbackToCommit`）**：不删任何新版本，只切换 `activeCommitId`；前端检测到 `activeBranch === 'main' && activeCommitId !== latestMainCommitId` 时，自动在行程页与版本历史页顶部显示「已回滚至历史版本 · 一键恢复最新版」。
 - **双分支切换（`switchBranch`）**：`main` 与 `plan-b` 各自维护独立 Commit 链，切到 `plan-b` 立即应用雨天重排行程，切回 `main` 恢复原方案零损耗。
 - **字段级 Diff（`diffPlanSnapshots`）**：自动比较父子快照的人均花费、总移动距离、强度、变更站点与新增执行清单，生成带 `+` / `−` / `=` 符号的对比行。
 

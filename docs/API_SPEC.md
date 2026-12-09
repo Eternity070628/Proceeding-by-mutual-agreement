@@ -9,7 +9,7 @@
 ### 1. 基础配置
 - **REST Base URL**：`http://<HOST>:4000/api/v1`（默认本机 `http://localhost:4000/api/v1`，真机联调填局域网 IP）
 - **WebSocket URL**：`ws://<HOST>:4000/ws?token=<JWT>&activityId=<ACTIVITY_ID>`
-- **鉴权头**：除 `/health`、`/auth/register`、`/auth/login`、`/auth/demo-login` 外，所有请求必带：
+- **鉴权头**：除 `/health`、`/auth/register`、`/auth/login` 外，所有请求必带：
   `Authorization: Bearer <accessToken>`
 - **Content-Type**：`application/json; charset=utf-8`
 
@@ -23,7 +23,6 @@
   "provenance": {
     "source": "deepseek",
     "updatedAt": "2026-12-09T14:30:00.000Z",
-    "isSimulated": false,
     "note": "由 DeepSeek 模型与 Open-Meteo 实时天气联合生成"
   }
 }
@@ -72,13 +71,11 @@ export type ProvenanceSource =
   | 'open-meteo'
   | 'amap'
   | 'rule-engine'
-  | 'demo-simulated'
   | 'user';
 
 export interface DataProvenance {
   source: ProvenanceSource;
   updatedAt: string;
-  isSimulated: boolean;
   note?: string;
 }
 
@@ -201,7 +198,6 @@ export interface VoteGroup {
 | :--- | :--- | :--- | :--- |
 | `POST /auth/register` | `{ account, password, nickname }`（`account` 自动识别手机号或邮箱） | `{ token, user }` | 注册新用户并自动初始化个人 DAYFLOW 与隐私默认配置 |
 | `POST /auth/login` | `{ account, password }` | `{ token, user }` | 手机号或邮箱 + 密码登录 |
-| `POST /auth/demo-login` | `{}` | `{ token, user, demoActivityId }` | 一键体验评委演示账号（自动确保「湖畔慢行日」演示局可用） |
 | `GET /auth/me` | — | `{ user }` | 获取当前用户信息、DAYFLOW 日程、个人偏好、复盘记录与隐私开关 |
 | `PATCH /auth/me` | `{ nickname?, bio?, dayflow?, preferences?, privacySettings? }` | `{ user }` | 更新个人资料、日程、偏好习惯或隐私授权开关 |
 | `POST /auth/me/recaps` | `{ activityTitle, dateLabel, rating, budgetPerPerson, takeaway, autoAddPreference? }` | `{ user }` | 提交活动复盘，勾选后自动沉淀为个人偏好 |
@@ -217,14 +213,13 @@ export interface VoteGroup {
 | `POST /activities/:id/invite-friend` | `{ friendUserId }` | `{ member, inviteStatus }` | 直接点名邀请好友入群（WS 广播 `group.member.joined`） |
 | `POST /activities/join` | `{ inviteCode }` | `{ activity, member }` | 通过真实邀请码/邀请链接加入活动群 |
 
-### 3. 活动管理与演示局（4 号负责）
+### 3. 活动管理（4 号负责）
 
 | Method & Path | 请求体 / 参数 | 返回 `data` 核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /activities` | — | `{ activities }` | 列出当前用户参与的全部活动（含当前版本、单源预算摘要与未办计数） |
 | `POST /activities` | `{ title, dateLabel, city, budgetCap, template? }` | `{ activity }` | 创建全新真实活动并初始化 `v1` 骨架 |
 | `GET /activities/:id/overview` | — | `{ activity, activeCommit, budgetSummary, members, weather, todoSummary, negotiationSummary }` | 首页/行程页统一拉取聚合视图（单源预算保证全站数字一致） |
-| `POST /activities/demo-reset` | — | `{ activity }` | 一键重置「湖畔慢行日」演示局至初始验收态（`v1` ¥337、`v2` ¥286、`v3` ¥286、`plan-b`） |
 | `DELETE /activities/:id` | — | `{ deletedId }` | 永久删除该活动及关联版本/聊天/待办记录（仅发起人） |
 
 ### 4. AI 对话与单人 Grill Me 追问（2 号负责）
@@ -243,18 +238,17 @@ export interface VoteGroup {
 | Method & Path | 请求体 / 参数 | 返回 `data` 核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /activities/:id/group` | — | `{ members, messages, groupGrill, conflicts }` | 拉取群成员、群聊消息、3 题群内问答状态与差异汇总卡 |
-| `POST /activities/:id/group/messages` | `{ content, asMemberId? }` | `{ message }` | 发送群消息（演示局支持 `asMemberId` 切换模拟视角）；WS 广播 `group.message.created` |
+| `POST /activities/:id/group/messages` | `{ content }` | `{ message }` | 发送真实群消息；WS 广播 `group.message.created` |
 | `POST /activities/:id/group/grill/start` | — | `{ groupGrill }` | AI 在群内发起 3 题协同问答（几点集合 / 吃的讲究 / 下午玩什么） |
-| `POST /activities/:id/group/grill/answer` | `{ questionKey, selectedOptions, customText?, asMemberId? }` | `{ groupGrill, conflicts? }` | 提交本题作答（空答拦截、锁定回显）；全员答完自动生成差异卡并广播 `negotiation.conflict.generated` |
-| `POST /activities/:id/group/grill/simulate-teammates` | `{ questionKey? }` | `{ groupGrill, conflicts? }` | 仅演示局可用：一键触发模拟队友完成当前题作答，便于单机 3 分钟答辩 |
+| `POST /activities/:id/group/grill/answer` | `{ questionKey, selectedOptions, customText? }` | `{ groupGrill, conflicts? }` | 提交本题作答（空答拦截、锁定回显）；全员答完自动生成差异卡并广播 `negotiation.conflict.generated` |
 
 ### 6. 差异识别、互斥投票与协商确认（4 号负责）
 
 | Method & Path | 请求体 / 参数 | 返回 `data` 核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /activities/:id/negotiation` | — | `{ members, conflicts, voteGroups, pendingProposals, planBStatus }` | 拉取协商页全量数据 |
-| `POST /activities/:id/negotiation/vote` | `{ voteGroupId, optionId, asMemberId? }` | `{ voteGroup }` | **事务原子二选一投票**（改选自动回退原票数、再点取消）；WS 广播 `negotiation.vote.changed` |
-| `POST /activities/:id/negotiation/proposals/:pid/confirm` | `{ decision: 'approve' \| 'reject', asMemberId? }` | `{ proposal, newCommit?, budgetSummary? }` | 对暂存折中项表态；全员同意自动创建新版本 Commit 并广播 `version.active.changed` |
+| `POST /activities/:id/negotiation/vote` | `{ voteGroupId, optionId }` | `{ voteGroup }` | **事务原子二选一投票**（改选自动回退原票数、再点取消）；WS 广播 `negotiation.vote.changed` |
+| `POST /activities/:id/negotiation/proposals/:pid/confirm` | `{ decision: 'approve' \| 'reject' }` | `{ proposal, newCommit?, budgetSummary? }` | 对暂存折中项表态；全员同意自动创建新版本 Commit 并广播 `version.active.changed` |
 | `POST /activities/:id/negotiation/plan-b` | `{ accept: boolean }` | `{ activeBranch, activeCommit, budgetSummary }` | 一键采纳或驳回雨备方案；采纳即切换至 `plan-b` 分支并全站广播 |
 
 ### 7. 行程、天气与类 Git 版本控制（3 号负责）
@@ -288,7 +282,7 @@ export interface VoteGroup {
 {
   "eventId": "evt_20261209_001",
   "type": "todo.list.synced",
-  "activityId": "act_lakeside_demo",
+  "activityId": "act_01",
   "actorId": "usr_01",
   "timestamp": "2026-12-09T14:40:00.000Z",
   "payload": {
