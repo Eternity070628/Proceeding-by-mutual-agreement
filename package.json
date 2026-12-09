@@ -1,0 +1,23 @@
+{
+  "name": "agree-then-go-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "合意成行 · AGREE · THEN GO — 面向群体活动的协同决策手机 App（第二十届全国大学生软件创新大赛）",
+  "workspaces": [
+    "packages/domain",
+    "apps/server",
+    "apps/mobile"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev --workspace=apps/server",
+    "dev:mobile": "npm run start --workspace=apps/mobile",
+    "dev:web": "npm run web --workspace=apps/mobile",
+    "typecheck": "npm run typecheck --workspace=packages/domain && npm run typecheck --workspace=apps/server && npm run typecheck --workspace=apps/mobile",
+    "test": "npm run test --workspace=packages/domain && npm run test --workspace=apps/server",
+    "test:domain": "npm run test --workspace=packages/domain",
+    "test:server": "npm run test --workspace=apps/server"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

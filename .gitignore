@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Database & Runtime Data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+apps/server/data/
+
+# Build Outputs
+dist/
+build/
+coverage/
+.expo/
+apps/mobile/web-build/
+apps/mobile/android/
+apps/mobile/ios/
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
