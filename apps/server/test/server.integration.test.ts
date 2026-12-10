@@ -77,7 +77,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       nickname: '局外人',
     });
 
-    // Duplicate account returns 409 AUTH_ACCOUNT_CONFLICT
     const dupRes = await harness.requestJson('POST', '/api/v1/auth/register', {
       body: { account: '13800000001', password: 'password123', nickname: '重复账号' },
     });
@@ -87,7 +86,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(dupRes.payload.error.code, 'AUTH_ACCOUNT_CONFLICT');
     }
 
-    // Wrong password returns 401 AUTH_INVALID_CREDENTIALS
     const badLogin = await harness.requestJson('POST', '/api/v1/auth/login', {
       body: { account: 'beta@example.com', password: 'wrongpassword' },
     });
@@ -97,7 +95,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(badLogin.payload.error.code, 'AUTH_INVALID_CREDENTIALS');
     }
 
-    // Missing token returns 401 AUTH_TOKEN_INVALID
     const unauth = await harness.requestJson('GET', '/api/v1/auth/me');
     assert.equal(unauth.status, 401);
     assert.equal(unauth.payload.ok, false);
@@ -105,7 +102,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(unauth.payload.error.code, 'AUTH_TOKEN_INVALID');
     }
 
-    // Recap creation with extractPreference appends a structured preference tag
     const recapRes = await harness.requestJson<{ user: UserProfile }>(
       'POST',
       '/api/v1/auth/me/recaps',
@@ -131,7 +127,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
   });
 
   it('3. completes friend search, request flow, activity creation, direct invite, invite-link join, and 403 isolation', async () => {
-    // Search registered users
     const searchRes = await harness.requestJson<{ users: PublicUserSummary[] }>(
       'GET',
       '/api/v1/friends/search?q=beta@example.com',
@@ -144,7 +139,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(searchRes.payload.data.users[0]?.id, bob.user.id);
     }
 
-    // Alice sends friend request to Bob
     const reqRes = await harness.requestJson<{ request: FriendRequest }>(
       'POST',
       '/api/v1/friends/requests',
@@ -157,7 +151,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.equal(reqRes.payload.ok, true);
     const friendRequestId = reqRes.payload.ok ? reqRes.payload.data.request.id : '';
 
-    // Duplicate pending request returns 409 FRIEND_REQUEST_CONFLICT
     const dupReq = await harness.requestJson('POST', '/api/v1/friends/requests', {
       token: alice.token,
       body: { targetUserId: bob.user.id },
@@ -167,7 +160,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(dupReq.payload.error.code, 'FRIEND_REQUEST_CONFLICT');
     }
 
-    // Bob accepts friend request
     const acceptRes = await harness.requestJson('POST', `/api/v1/friends/requests/${friendRequestId}/respond`, {
       token: bob.token,
       body: { action: 'accept' },
@@ -183,7 +175,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(aliceFriends.payload.data.friends[0]?.friend.id, bob.user.id);
     }
 
-    // Alice creates an activity
     const createRes = await harness.requestJson<{
       activity: Activity;
       initialCommit: PlanCommit;
@@ -206,7 +197,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     activity = createRes.payload.data.activity;
     assert.match(createRes.payload.data.initialCommit.shortHash, /^[0-9a-f]{6}$/);
 
-    // Outsider cannot access activity routes -> 403 ACTIVITY_FORBIDDEN
     const outsiderRes = await harness.requestJson(
       'GET',
       `/api/v1/activities/${activity.id}/overview`,
@@ -217,7 +207,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(outsiderRes.payload.error.code, 'ACTIVITY_FORBIDDEN');
     }
 
-    // Alice invites friend Bob directly
     const inviteRes = await harness.requestJson<{ member: ActivityMember }>(
       'POST',
       `/api/v1/activities/${activity.id}/invite-friend`,
@@ -225,7 +214,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     );
     assert.equal(inviteRes.status, 201);
 
-    // Charlie joins via full invite link containing inviteCode
     const joinRes = await harness.requestJson<{ activity: Activity; member: ActivityMember }>(
       'POST',
       '/api/v1/activities/join',
@@ -236,7 +224,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     );
     assert.equal(joinRes.status, 201);
 
-    // Non-owner Bob cannot delete activity -> 403 ACTIVITY_FORBIDDEN
     const bobDelete = await harness.requestJson('DELETE', `/api/v1/activities/${activity.id}`, {
       token: bob.token,
     });
@@ -260,7 +247,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     const questions = startRes.payload.data.groupIntake.questions.map((q) => q.question);
     assert.equal(questions.length, 4);
 
-    // Blank submission must be blocked with 400 INTAKE_EMPTY_ANSWER
     const blankRes = await harness.requestJson(
       'POST',
       `/api/v1/activities/${activity.id}/group/intake/answer`,
@@ -324,7 +310,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       }
     }
 
-    // Re-answering a locked question is rejected
     const lockedRes = await harness.requestJson(
       'POST',
       `/api/v1/activities/${activity.id}/group/intake/answer`,
@@ -369,7 +354,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     const optA = vg.options[0]!.id;
     const optB = vg.options[1]!.id;
 
-    // Invalid optionId rejected with 400 VOTE_OPTION_INVALID
     const badVote = await harness.requestJson('POST', `/api/v1/activities/${activity.id}/consensus/vote`, {
       token: alice.token,
       body: { voteGroupId: primaryVoteGroupId, optionId: 'invalid_option_id' },
@@ -379,7 +363,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(badVote.payload.error.code, 'VOTE_OPTION_INVALID');
     }
 
-    // Fire 12 concurrent requests across Alice, Bob, and Charlie
     await Promise.all([
       harness.requestJson('POST', `/api/v1/activities/${activity.id}/consensus/vote`, {
         token: alice.token,
@@ -415,7 +398,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       }),
     ]);
 
-    // Check raw SQLite uniqueness invariant: at most 1 ballot row per user
     const rawRows = harness.built.ctx.db
       .prepare('SELECT user_id, COUNT(*) AS cnt FROM vote_ballots WHERE vote_group_id = ? GROUP BY user_id')
       .all(primaryVoteGroupId) as Array<{ user_id: string; cnt: number }>;
@@ -424,7 +406,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(row.cnt, 1, 'Each user must have at most 1 ballot row');
     }
 
-    // Deterministic switch & withdraw check for Alice
     const afterStorm = await harness.requestJson<ConsensusOverview>(
       'GET',
       `/api/v1/activities/${activity.id}/consensus`,
@@ -439,7 +420,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(latestVg.totalVotes, sumCounts);
       assert.equal(latestVg.totalVotes, rawRows.length);
 
-      // Ensure Alice is on optA, then click optA again to withdraw
       const aliceOnA = latestVg.options[0]!.selectedByMe;
       if (!aliceOnA) {
         await harness.requestJson<{ voteGroup: VoteGroup }>(
@@ -494,7 +474,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     }
     const proposalId = propRes.payload.data.proposal.id;
 
-    // Alice and Bob approve (2/3) -> must stay in staging, zero new commit written
     await harness.requestJson(
       'POST',
       `/api/v1/activities/${activity.id}/consensus/proposals/${proposalId}/respond`,
@@ -519,7 +498,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       .get(activity.id) as { cnt: number };
     assert.equal(commitCountBefore.cnt, 1);
 
-    // Charlie approves (3/3) -> atomically promotes to immutable v2 commit
     const finalRes = await harness.requestJson<{
       proposal: PendingProposal;
       mergedCommit?: PlanCommit;
@@ -539,7 +517,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.equal(finalRes.payload.data.budgetSummary?.perPersonTotal, 120);
     assert.equal(finalRes.payload.data.budgetSummary?.remaining, 60);
 
-    // Verify SSOT budget matches identically across /overview and /activities
     const [overviewRes, listRes] = await Promise.all([
       harness.requestJson<ActivityOverview>(
         'GET',
@@ -562,7 +539,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.deepEqual(listItem?.budgetSummary, finalRes.payload.data.budgetSummary);
     }
 
-    // Verify v1 commit was never mutated or deleted (Immutable History)
     const commitCountAfter = harness.built.ctx.db
       .prepare('SELECT COUNT(*) AS cnt FROM plan_commits WHERE activity_id = ?')
       .get(activity.id) as { cnt: number };
@@ -607,7 +583,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.equal(createRes.payload.data.summary.pendingCount, 1);
     assert.equal(createRes.payload.data.summary.soonCount, 1);
 
-    // Snooze increments snoozeCount
     const snoozeRes = await harness.requestJson<{ todo: TodoItem; summary: TodoSummary }>(
       'PATCH',
       `/api/v1/activities/${activity.id}/todos/${todoId}`,
@@ -618,7 +593,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(snoozeRes.payload.data.todo.snoozeCount, 1);
     }
 
-    // Complete todo
     const doneRes = await harness.requestJson<{ todo: TodoItem; summary: TodoSummary }>(
       'PATCH',
       `/api/v1/activities/${activity.id}/todos/${todoId}`,
@@ -641,7 +615,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(overviewRes.payload.data.todoSummary.doneCount, 1);
     }
 
-    // Delete todo
     const delRes = await harness.requestJson<{ deletedId: string; summary: TodoSummary }>(
       'DELETE',
       `/api/v1/activities/${activity.id}/todos/${todoId}`,
@@ -655,7 +628,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
   });
 
   it('8. broadcasts strictly monotonic WebSocket events across clients and detects stale sinceSeq resync', async () => {
-    // Non-member WebSocket must be rejected with 4403
     const outsiderCloseCode = await new Promise<number>((resolve) => {
       const badWs = new WebSocket(
         `${harness.wsBaseUrl}/ws?token=${encodeURIComponent(outsider.token)}&activityId=${encodeURIComponent(activity.id)}`,
@@ -671,7 +643,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       await clientAlice.waitForFrame((f) => f.type === 'connected');
       await clientBob.waitForFrame((f) => f.type === 'connected');
 
-      // 1. Group message broadcast
       const msgPromise = clientBob.waitForFrame(
         (f) => f.type === 'event' && f.event.type === 'group.message.created',
       );
@@ -683,7 +654,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       const msgFrame = await msgPromise;
       assert.equal(msgFrame.type, 'event');
 
-      // 2. Vote broadcast (must not leak Alice's selectedByMe=true)
       const consensusRes = await harness.requestJson<ConsensusOverview>(
         'GET',
         `/api/v1/activities/${activity.id}/consensus`,
@@ -705,7 +675,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         assert.equal(voteFrame.event.payload.voteGroup.options[0]?.selectedByMe, false);
       }
 
-      // 3. Todo sync broadcast
       const todoPromise = clientBob.waitForFrame(
         (f) => f.type === 'event' && f.event.type === 'todo.list.synced',
       );
@@ -716,7 +685,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       const todoFrame = await todoPromise;
       assert.equal(todoFrame.type, 'event');
 
-      // 4. Contingency branch switch -> version.active.changed broadcast
       const verPromise = clientBob.waitForFrame(
         (f) => f.type === 'event' && f.event.type === 'version.active.changed',
       );
@@ -730,13 +698,11 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         assert.equal(verFrame.event.payload.activeBranch, 'plan-b');
       }
 
-      // Restore main branch cleanly
       await harness.requestJson('POST', `/api/v1/activities/${activity.id}/consensus/contingency`, {
         token: alice.token,
         body: { enable: false },
       });
 
-      // Verify all received event seq numbers on Bob are strictly increasing
       const eventSeqs = clientBob.frames
         .filter((f) => f.type === 'event')
         .map((f) => (f.type === 'event' ? f.event.seq : 0));
@@ -745,7 +711,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         assert.ok(eventSeqs[i]! > eventSeqs[i - 1]!, 'Event seq must be strictly monotonic');
       }
 
-      // Reconnecting client with stale sinceSeq=1 receives resync_required
       const staleClient = await harness.connectWs({
         token: charlie.token,
         activityId: activity.id,
@@ -768,7 +733,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
   });
 
   it('9. exports clean user-scoped privacy JSON archive and cascade-deletes all child rows on activity removal', async () => {
-    // Verify group endpoint has messages before deletion
     const groupRes = await harness.requestJson<GroupOverview>(
       'GET',
       `/api/v1/activities/${activity.id}/group`,
@@ -779,7 +743,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.ok(groupRes.payload.data.messages.length >= 1);
     }
 
-    // Export privacy archive for Alice and Outsider
     const aliceExport = await harness.requestJson<PrivacyExportArchive>(
       'GET',
       '/api/v1/privacy/export',
@@ -791,7 +754,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.doesNotMatch(serializedAlice, /password_hash|passwordHash|scrypt\$/);
     if (aliceExport.payload.ok) {
       assert.equal(aliceExport.payload.data.activities.length, 1);
-      assert.ok(aliceExport.payload.data.commits.length >= 3); // v1, v2, plan-b-v1
+      assert.ok(aliceExport.payload.data.commits.length >= 3);
       assert.ok(aliceExport.payload.data.todos.length >= 1);
     }
 
@@ -807,7 +770,6 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(outsiderExport.payload.data.todos.length, 0);
     }
 
-    // Owner deletes activity -> verify full SQLite cascade cleanup across all tables
     const deleteRes = await harness.requestJson<{ deletedId: string }>(
       'DELETE',
       `/api/v1/activities/${activity.id}`,

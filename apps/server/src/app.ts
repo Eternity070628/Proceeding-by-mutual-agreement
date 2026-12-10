@@ -57,10 +57,8 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Bui
 
   registerErrorHandler(app);
 
-  // Realtime room WebSocket endpoint (/ws)
   hub.registerRoute(app, db, config.jwtSecret);
 
-  // Lane D platform, collaboration, and execution REST endpoints
   registerHealthRoutes(app, ctx);
   registerAuthRoutes(app, ctx);
   registerFriendsRoutes(app, ctx);
@@ -70,7 +68,6 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Bui
   registerTodoRoutes(app, ctx);
   registerPrivacyRoutes(app, ctx);
 
-  // Extension point for sibling lanes (Lane B AI routes, Lane C itinerary/version routes)
   for (const registerExtra of options.extraRoutes ?? []) {
     registerExtra(app, ctx);
   }

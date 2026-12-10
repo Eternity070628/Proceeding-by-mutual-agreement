@@ -13,7 +13,6 @@ export const FIXTURE_MEMBERS: GroupParticipant[] = [
 ];
 
 export const FIXTURE_CONFLICT_ANSWERS: GroupDimensionAnswer[] = [
-  // time: disjoint morning vs afternoon -> hard_conflict
   {
     userId: 'u_alpha',
     displayName: '成员甲',
@@ -35,7 +34,6 @@ export const FIXTURE_CONFLICT_ANSWERS: GroupDimensionAnswer[] = [
     selectedOptions: ['傍晚夜场（18:00-22:00）'],
     customText: '',
   },
-  // activity: opposing poles -> hard_conflict
   {
     userId: 'u_alpha',
     displayName: '成员甲',
@@ -57,7 +55,6 @@ export const FIXTURE_CONFLICT_ANSWERS: GroupDimensionAnswer[] = [
     selectedOptions: ['室内展馆手作'],
     customText: '',
   },
-  // food: dietary notes & dessert -> compatible_diff
   {
     userId: 'u_alpha',
     displayName: '成员甲',
@@ -79,7 +76,6 @@ export const FIXTURE_CONFLICT_ANSWERS: GroupDimensionAnswer[] = [
     selectedOptions: ['微辣皆可'],
     customText: '少油更好',
   },
-  // budget: disjoint -> hard_conflict
   {
     userId: 'u_alpha',
     displayName: '成员甲',

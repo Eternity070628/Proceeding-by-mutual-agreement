@@ -96,6 +96,10 @@ export type WsServerFrame =
       message: string;
     };
 
+export const WS_CLOSE_MISSING_ACTIVITY_ID = 4400;
+export const WS_CLOSE_AUTH_UNAUTHORIZED = 4401;
+export const WS_CLOSE_ACTIVITY_FORBIDDEN = 4403;
+
 export type WsClientFrame =
   | {
       type: 'ping';

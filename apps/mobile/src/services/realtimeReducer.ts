@@ -217,7 +217,6 @@ export function applyRealtimeEventToState(
 
     case 'version.active.changed': {
       const { activeBranch, activeCommit, latestMainCommitId } = event.payload;
-      // Single Source of Truth: always derive budget via domain function from active commit snapshot
       const derivedBudget = deriveBudgetSummary(activeCommit.snapshot);
 
       const nextActivities = state.activities.map((item) =>

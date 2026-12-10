@@ -46,7 +46,7 @@ export async function copyTextToClipboard(text: string): Promise<ClipboardCopyRe
         };
       }
     } catch {
-      // Fall through to expo-clipboard
+      void 0;
     }
   }
 
@@ -86,7 +86,7 @@ export async function shareActivityInvite(activity: Activity): Promise<ShareInvi
         };
       }
     } catch {
-      // Fall back to clipboard copy on Web
+      void 0;
     }
     const copyRes = await copyTextToClipboard(message);
     return {

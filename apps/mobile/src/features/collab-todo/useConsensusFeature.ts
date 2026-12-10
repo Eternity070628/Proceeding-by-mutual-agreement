@@ -68,9 +68,6 @@ export function useConsensusFeature(): ConsensusFeatureState {
     }
   }, []);
 
-  /**
-   * Authoritative server-side exclusive vote: never applies drift-prone local counters.
-   */
   const castVote = useCallback(
     async (voteGroupId: string, optionId: string): Promise<boolean> => {
       if (!activityId) {

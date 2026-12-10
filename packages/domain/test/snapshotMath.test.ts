@@ -73,7 +73,6 @@ describe('Immutable snapshot commits and deterministic short hashes', () => {
       budgetLines: [{ category: 'food', label: '午餐', amount: 80 }],
     });
 
-    // Base snapshot remains strictly immutable
     assert.equal(v1Snap.budgetCap, 200);
     assert.equal(v1Snap.budgetLines.length, 0);
 

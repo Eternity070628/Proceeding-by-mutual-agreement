@@ -170,7 +170,6 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
     const body = answerGroupIntakeSchema.parse(request.body);
     const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
 
-    // Throws ConsensusDomainError('INTAKE_EMPTY_ANSWER') if blank
     const normalized = validateIntakeAnswer(body.selectedOptions, body.customText);
     const nowIso = new Date().toISOString();
 
@@ -212,7 +211,6 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
         throw new AppError(409, 'VALIDATION_ERROR', '你已提交并锁定该题答案，无法重复修改');
       }
 
-      // Ensure late-joining member is included in requiredMemberIds if not present
       const requiredIds = parseJsonWithSchema(
         intakeRow.required_member_ids_json,
         stringArraySchema,
@@ -289,7 +287,6 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
           dimensions: uniqueDimensions.length > 0 ? uniqueDimensions : undefined,
         });
 
-        // Replace previous conflict analysis & seed fresh exclusive vote groups
         ctx.db.prepare('DELETE FROM vote_groups WHERE activity_id = ?').run(activity.id);
         ctx.db.prepare('DELETE FROM conflicts WHERE activity_id = ?').run(activity.id);
 

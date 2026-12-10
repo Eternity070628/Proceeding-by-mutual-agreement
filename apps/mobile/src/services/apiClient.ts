@@ -149,7 +149,6 @@ export class ApiClient {
     return result.data;
   }
 
-  // --- Health & Auth ---
   public getHealth(): Promise<HealthStatus> {
     return this.request<HealthStatus>('GET', '/health');
   }
@@ -194,7 +193,6 @@ export class ApiClient {
     return this.request('POST', '/auth/me/recaps', input);
   }
 
-  // --- Friends & Invites ---
   public getFriends(): Promise<FriendsOverview> {
     return this.request('GET', '/friends');
   }
@@ -234,7 +232,6 @@ export class ApiClient {
     return this.request('POST', '/activities/join', { inviteCode });
   }
 
-  // --- Activities ---
   public listActivities(): Promise<{ activities: ActivityListItem[] }> {
     return this.request('GET', '/activities');
   }
@@ -258,7 +255,6 @@ export class ApiClient {
     return this.request('DELETE', `/activities/${encodeURIComponent(activityId)}`);
   }
 
-  // --- Group Chat & Collaborative Intake ---
   public getGroup(activityId: string): Promise<GroupOverview> {
     return this.request('GET', `/activities/${encodeURIComponent(activityId)}/group`);
   }
@@ -294,7 +290,6 @@ export class ApiClient {
     );
   }
 
-  // --- Consensus, Atomic Voting & Contingency ---
   public getConsensus(activityId: string): Promise<ConsensusOverview> {
     return this.request('GET', `/activities/${encodeURIComponent(activityId)}/consensus`);
   }
@@ -352,7 +347,6 @@ export class ApiClient {
     );
   }
 
-  // --- Todos & Privacy ---
   public getTodos(activityId: string): Promise<{ todos: TodoItem[]; summary: TodoSummary }> {
     return this.request('GET', `/activities/${encodeURIComponent(activityId)}/todos`);
   }
@@ -406,7 +400,6 @@ export class ApiClient {
     return this.request('GET', '/privacy/export');
   }
 
-  // --- Sibling Lane Typed Endpoints (Lane B AI & Lane C Weather/Versions) ---
   public getAiSession(
     activityId: string,
   ): Promise<{ messages: AiMessage[]; intakeState: IntakeState | null }> {

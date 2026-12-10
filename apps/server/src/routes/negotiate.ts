@@ -291,7 +291,6 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         };
       }
 
-      // Enforce domain merge gate before promoting into immutable plan_commits
       assertProposalMergeable(updatedProposal);
 
       const activeCommitRow = activity.activeCommitId
@@ -516,7 +515,6 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         };
       }
 
-      // Disable contingency -> return cleanly to latest main commit
       const mainCommitId = activity.latestMainCommitId;
       const mainRow = mainCommitId
         ? (ctx.db

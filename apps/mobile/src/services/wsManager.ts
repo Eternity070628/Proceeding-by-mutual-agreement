@@ -1,4 +1,10 @@
-import type { AnyRealtimeEvent, WsClientFrame, WsServerFrame } from '@agree-then-go/domain';
+import {
+  WS_CLOSE_ACTIVITY_FORBIDDEN,
+  WS_CLOSE_AUTH_UNAUTHORIZED,
+  type AnyRealtimeEvent,
+  type WsClientFrame,
+  type WsServerFrame,
+} from '@agree-then-go/domain';
 import { getWsEndpointUrl } from './config';
 
 export type WsConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
@@ -79,7 +85,7 @@ export class RealtimeRoomManager {
         this.socket.onclose = null;
         this.socket.close(1000, 'Client disconnect');
       } catch {
-        // Ignore close errors
+        this.socket = null;
       }
       this.socket = null;
     }
@@ -105,16 +111,14 @@ export class RealtimeRoomManager {
       this.handleRawMessage(msgEvent.data);
     };
 
-    ws.onerror = () => {
-      // onclose handles reconnect scheduling cleanly
-    };
-
     ws.onclose = (closeEvent) => {
       if (this.socket === ws) {
         this.socket = null;
       }
-      // Do not loop reconnect on explicit auth/forbidden rejection codes
-      if (this.manualDisconnect || closeEvent.code === 4401 || closeEvent.code === 4403) {
+      const isAuthRejected =
+        closeEvent.code === WS_CLOSE_AUTH_UNAUTHORIZED ||
+        closeEvent.code === WS_CLOSE_ACTIVITY_FORBIDDEN;
+      if (this.manualDisconnect || isAuthRejected) {
         this.setState('disconnected');
         return;
       }

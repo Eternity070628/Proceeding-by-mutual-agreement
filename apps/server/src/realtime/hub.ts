@@ -1,11 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
-import type {
-  AnyRealtimeEvent,
-  RealtimeEvent,
-  RealtimeEventPayloadMap,
-  RealtimeEventType,
-  WsServerFrame,
+import {
+  WS_CLOSE_ACTIVITY_FORBIDDEN,
+  WS_CLOSE_AUTH_UNAUTHORIZED,
+  WS_CLOSE_MISSING_ACTIVITY_ID,
+  type AnyRealtimeEvent,
+  type RealtimeEvent,
+  type RealtimeEventPayloadMap,
+  type RealtimeEventType,
+  type WsServerFrame,
 } from '@agree-then-go/domain';
 import type { DatabaseSync } from 'node:sqlite';
 import { authenticateToken, requireActivityMember } from '../auth/guards';
@@ -79,7 +82,7 @@ export class RealtimeHub {
           code: 'VALIDATION_ERROR',
           message: '缺少有效的 activityId 参数',
         });
-        socket.close(4400, 'Missing activityId');
+        socket.close(WS_CLOSE_MISSING_ACTIVITY_ID, 'Missing activityId');
         return;
       }
 
@@ -93,7 +96,10 @@ export class RealtimeHub {
       } catch (error) {
         const code = error instanceof AppError ? error.code : 'AUTH_TOKEN_INVALID';
         const message = error instanceof Error ? error.message : '认证失败';
-        const closeCode = error instanceof AppError && error.statusCode === 403 ? 4403 : 4401;
+        const closeCode =
+          error instanceof AppError && error.statusCode === 403
+            ? WS_CLOSE_ACTIVITY_FORBIDDEN
+            : WS_CLOSE_AUTH_UNAUTHORIZED;
         this.sendFrame(socket, { type: 'error', code, message });
         socket.close(closeCode, code);
         return;
@@ -139,7 +145,7 @@ export class RealtimeHub {
             }
           }
         } catch {
-          // Ignore malformed keepalive frames
+          return;
         }
       });
 

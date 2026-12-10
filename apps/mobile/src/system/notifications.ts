@@ -181,6 +181,6 @@ export async function cancelTodoReminder(todoId: string): Promise<void> {
   try {
     await Notifications.cancelScheduledNotificationAsync(existingId);
   } catch {
-    // Ignore cancellation failures on unsupported runtimes
+    return;
   }
 }

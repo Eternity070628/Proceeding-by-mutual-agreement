@@ -156,7 +156,6 @@ describe('Exclusive atomic voting reduction', () => {
   it('handles first vote (+1), switch (-1/+1), withdraw (-1), and unique multi-user totals', () => {
     let ballots: BallotRecord[] = [];
 
-    // User A first vote
     const step1 = applyExclusiveBallot(
       ballots,
       {
@@ -176,7 +175,6 @@ describe('Exclusive atomic voting reduction', () => {
     assert.equal(vg.options[0]?.selectedByMe, true);
     assert.equal(vg.options[1]?.count, 0);
 
-    // User A switches option -> old -1, new +1
     const step2 = applyExclusiveBallot(
       ballots,
       {
@@ -197,7 +195,6 @@ describe('Exclusive atomic voting reduction', () => {
     assert.equal(vg.options[1]?.count, 1);
     assert.equal(vg.options[1]?.selectedByMe, true);
 
-    // User B votes morning
     const step3 = applyExclusiveBallot(
       ballots,
       {
@@ -216,7 +213,6 @@ describe('Exclusive atomic voting reduction', () => {
     assert.equal(vg.options[1]?.count, 1);
     assert.equal(vg.options[1]?.selectedByMe, false);
 
-    // User A clicks same option again -> withdraws vote (-1)
     const step4 = applyExclusiveBallot(
       ballots,
       {

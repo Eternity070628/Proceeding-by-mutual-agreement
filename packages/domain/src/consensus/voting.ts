@@ -47,7 +47,6 @@ export function applyExclusiveBallot(
     );
   }
 
-  // Enforce at most 1 ballot per user even if caller passes noisy input
   const byUser = new Map<string, BallotRecord>();
   for (const ballot of existingBallots) {
     if (validOptionIds.includes(ballot.optionId)) {

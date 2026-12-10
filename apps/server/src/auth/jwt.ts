@@ -6,7 +6,7 @@ export interface JwtClaims {
   exp: number;
 }
 
-const DEFAULT_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const DEFAULT_TTL_SECONDS = 60 * 60 * 24 * 7;
 
 function base64UrlEncode(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input;

@@ -36,7 +36,7 @@ export const tokenStorage = {
           window.localStorage.setItem(AUTH_TOKEN_KEY, token);
         }
       } catch {
-        // Memory fallback already set
+        return;
       }
       return;
     }
@@ -44,7 +44,7 @@ export const tokenStorage = {
     try {
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
     } catch {
-      // Memory fallback already set
+      return;
     }
   },
 
@@ -56,7 +56,7 @@ export const tokenStorage = {
           window.localStorage.removeItem(AUTH_TOKEN_KEY);
         }
       } catch {
-        // Ignore
+        return;
       }
       return;
     }
@@ -64,7 +64,7 @@ export const tokenStorage = {
     try {
       await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
     } catch {
-      // Ignore
+      return;
     }
   },
 };
