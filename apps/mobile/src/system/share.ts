@@ -18,9 +18,6 @@ export function buildInviteDeepLink(inviteCode: string): string {
   return `agreethengo://join?code=${encodeURIComponent(inviteCode)}`;
 }
 
-/**
- * Formats a clean shareable invite message containing real activity details and invite code.
- */
 export function buildInviteShareText(activity: Activity): string {
   const deepLink = buildInviteDeepLink(activity.inviteCode);
   return [

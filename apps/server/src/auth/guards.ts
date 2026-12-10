@@ -129,9 +129,6 @@ export function requireActivityMember(
   };
 }
 
-/**
- * Verifies that the current user is the owner of the specified activity.
- */
 export function requireActivityOwner(
   db: DatabaseSync,
   activityId: string,

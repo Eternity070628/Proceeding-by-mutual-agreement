@@ -1,7 +1,3 @@
-/**
- * Itinerary, single-source-of-truth budget, weather, versioning, and staging proposal contracts.
- */
-
 import type { DataProvenance } from './common';
 
 export type ActivityCategory = 'outing' | 'dining' | 'team_building' | 'short_trip' | 'study';

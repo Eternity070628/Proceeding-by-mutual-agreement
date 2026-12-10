@@ -21,10 +21,6 @@ export type RouteRegistrar = (app: FastifyInstance, ctx: ServerContext) => void;
 export interface BuildServerOptions {
   config?: Partial<ServerConfig>;
   logger?: boolean;
-  /**
-   * Extension hook allowing Lanes B (ai.ts) and C (itinerary.ts, versions.ts)
-   * to register routes cleanly without modifying core server bootstrap.
-   */
   extraRoutes?: RouteRegistrar[];
 }
 
@@ -33,10 +29,6 @@ export interface BuiltServer {
   ctx: ServerContext;
 }
 
-/**
- * Constructs and wires the Fastify server, native Node SQLite database, WebSocket room hub,
- * and all platform/collaboration routes.
- */
 export async function buildServer(options: BuildServerOptions = {}): Promise<BuiltServer> {
   const config = loadServerConfig(options.config);
   const db = openDatabase(config.dbPath);

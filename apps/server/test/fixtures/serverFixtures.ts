@@ -36,10 +36,6 @@ export interface TestServerHarness {
   cleanup: () => Promise<void>;
 }
 
-/**
- * Boots an isolated server instance backed by a brand-new temporary SQLite file.
- * Tears down cleanly and deletes the temporary directory on cleanup.
- */
 export async function createTestServerHarness(): Promise<TestServerHarness> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atg-server-test-'));
   const dbPath = path.join(tempDir, 'test.db');

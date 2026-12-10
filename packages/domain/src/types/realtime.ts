@@ -1,7 +1,3 @@
-/**
- * WebSocket realtime synchronization protocol contracts.
- */
-
 import type { ActivityMember, GroupMessage, TodoItem, TodoSummary } from './activity';
 import type { ConflictItem, VoteGroup } from './consensus';
 import type { GroupIntakeState } from './intake';

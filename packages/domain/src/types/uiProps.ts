@@ -1,8 +1,3 @@
-/**
- * Shared read-only UI component Props contracts (UI_DESIGN_SPEC.md)
- * and extensible device bridge interface contracts.
- */
-
 import type { DataProvenance } from './common';
 import type { ConflictItem, VoteGroup } from './consensus';
 import type {

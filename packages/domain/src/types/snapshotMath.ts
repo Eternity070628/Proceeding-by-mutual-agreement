@@ -1,8 +1,3 @@
-/**
- * Pure, zero-dependency domain derivation utilities for Single Source of Truth budgets
- * and immutable plan commit snapshots. Shared across server and mobile without framework dependencies.
- */
-
 import type { DataProvenance } from './common';
 import type {
   BudgetSummary,
@@ -239,9 +234,6 @@ export interface CreateInitialSnapshotInput {
   goalText?: string;
 }
 
-/**
- * Builds a clean, generic initial PlanSnapshot from real user-provided activity inputs.
- */
 export function createInitialPlanSnapshot(input: CreateInitialSnapshotInput): PlanSnapshot {
   const trimmedGoal = input.goalText?.trim() ?? '';
   return {

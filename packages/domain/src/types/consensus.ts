@@ -1,7 +1,3 @@
-/**
- * Conflict classification, mutually exclusive voting, and contingency contracts.
- */
-
 import type { PlanBranchName } from './itinerary';
 
 export type ConflictDimension = 'time' | 'activity' | 'food' | 'budget';

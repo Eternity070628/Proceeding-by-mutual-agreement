@@ -11,10 +11,6 @@ export interface ServerConfig {
   wsHeartbeatMs: number;
 }
 
-/**
- * Loads server configuration from environment variables with safe local defaults.
- * Never exposes external API keys in public status payloads.
- */
 export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   const portRaw = Number(process.env.PORT ?? '4000');
   const port = Number.isFinite(portRaw) && portRaw >= 0 ? portRaw : 4000;

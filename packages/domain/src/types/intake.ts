@@ -1,7 +1,3 @@
-/**
- * Guided personal intake, AI studio chat, and multi-member group intake contracts.
- */
-
 import type { DataProvenance } from './common';
 import type {
   ActivityCategory,

@@ -84,9 +84,6 @@ export function extractInviteCode(rawInput: string): string | null {
   return null;
 }
 
-/**
- * Safely parses a JSON text column into an unknown value and validates via Zod.
- */
 export function parseJsonWithSchema<T>(
   raw: string | null | undefined,
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,

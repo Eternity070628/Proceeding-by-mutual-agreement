@@ -1,7 +1,3 @@
-/**
- * Common API, provenance, and error contracts shared across mobile, server, and domain.
- */
-
 export type ProvenanceSource =
   | 'deepseek'
   | 'qwen'

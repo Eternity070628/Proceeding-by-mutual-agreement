@@ -1,7 +1,3 @@
-/**
- * User account, personal schedule/preferences/recaps, privacy settings, and friendship contracts.
- */
-
 export interface PrivacySettings {
   shareScheduleWithGroup: boolean;
   enableAiPreferenceLearning: boolean;

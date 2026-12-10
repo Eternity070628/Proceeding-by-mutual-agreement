@@ -24,10 +24,6 @@ import { RealtimeRoomManager } from './wsManager';
 
 type Listener = () => void;
 
-/**
- * Global client store coordinating REST hydration, WebSocket room subscriptions,
- * cross-screen todo badge counts, and Single Source of Truth budget summaries.
- */
 class AppStore {
   private state: AppStoreState = INITIAL_APP_STORE_STATE;
   private readonly listeners = new Set<Listener>();

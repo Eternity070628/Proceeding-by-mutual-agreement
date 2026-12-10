@@ -1,7 +1,3 @@
-/**
- * Activity, membership, group chat, todo execution, aggregate overview, and export contracts.
- */
-
 import type { ConflictItem, ContingencyStatus, VoteGroup } from './consensus';
 import type { GroupIntakeState } from './intake';
 import type {

@@ -1,9 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-/**
- * Creates all relational tables, foreign key cascades, and concurrency uniqueness constraints
- * defined in docs/ARCHITECTURE.md.
- */
 export function initializeSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
