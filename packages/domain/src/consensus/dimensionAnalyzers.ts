@@ -79,27 +79,32 @@ export function extractActivityPoles(answers: readonly string[]): Set<ActivityPo
   return poles;
 }
 
+const amount = String.raw`(?:[¥￥]\s*)?(\d+(?:\.\d+)?)(?:\s*[元块])?`;
+const budgetInterval = new RegExp(amount + String.raw`\s*[-~～到至–—]\s*` + amount);
+const upperBudget = new RegExp(amount + String.raw`\s*(?:以内|以下|封顶|上限)`);
+const lowerBudget = new RegExp(amount + String.raw`\s*(?:以上|起步|起)`);
+
 export function parseBudgetRanges(answers: readonly string[]): Interval[] {
   const ranges: Interval[] = [];
   for (const text of answers) {
-    const rangeMatch = text.match(/(\d+)\s*[-~～到至]\s*(\d+)/);
+    const rangeMatch = text.match(budgetInterval);
     if (rangeMatch && rangeMatch[1] && rangeMatch[2]) {
       const a = Number(rangeMatch[1]);
       const b = Number(rangeMatch[2]);
       ranges.push({ min: Math.min(a, b), max: Math.max(a, b) });
       continue;
     }
-    const maxMatch = text.match(/(\d+)\s*(?:元|块)?\s*(?:以内|以下|封顶|上限)/);
+    const maxMatch = text.match(upperBudget);
     if (maxMatch && maxMatch[1]) {
       ranges.push({ min: 0, max: Number(maxMatch[1]) });
       continue;
     }
-    const minMatch = text.match(/(\d+)\s*(?:元|块)?\s*(?:以上|起步|起)/);
+    const minMatch = text.match(lowerBudget);
     if (minMatch && minMatch[1]) {
       ranges.push({ min: Number(minMatch[1]), max: Infinity });
       continue;
     }
-    const singleMatch = text.match(/(\d+)/);
+    const singleMatch = text.match(/(\d+(?:\.\d+)?)/);
     if (singleMatch && singleMatch[1]) {
       const val = Number(singleMatch[1]);
       ranges.push({ min: Math.max(0, val - 30), max: val + 30 });

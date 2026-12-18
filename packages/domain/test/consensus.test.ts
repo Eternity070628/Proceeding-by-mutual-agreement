@@ -89,6 +89,28 @@ describe('Conflict classification precision', () => {
     assert.equal(classify('time', [[times[0]!, times[1]!], ['14:00-15:00'], ['下午']]).voteGroupSeeds.length, 0);
   });
 
+  it('parses custom currency ranges with units on either endpoint and decimal amounts', () => {
+    const members = FIXTURE_MEMBERS.slice(0, 2);
+    for (const [first, second, overlaps] of [
+      ['100元-200元', '180元-250元', true],
+      ['100.50元-200.50元', '180.50元-250.50元', true],
+      ['100.50 元 至 200.50 元', '200.50元以上', true],
+      ['100.50元-200.50元', '200.51元-250元', false],
+      ['￥100.50 ～ ￥200.50', '¥200.51以上', false],
+      ['200.49元以内', '200.50元以上', false],
+    ] as const) {
+      const result = classifyGroupConflicts({
+        members,
+        dimensions: ['budget'],
+        answers: members.map((member, i) => ({
+          ...member, dimension: 'budget', selectedOptions: [], customText: i === 0 ? first : second,
+        })),
+      });
+      assert.equal(result.conflicts[0]?.severity, overlaps ? 'compatible_diff' : 'hard_conflict', first);
+      assert.equal(result.voteGroupSeeds.length, overlaps ? 0 : 1);
+    }
+  });
+
   it('intersects all budget unions, preserving gaps and shared endpoints', () => {
     const prices = createGroupIntakeQuestions('outing').find((q) => q.dimension === 'budget')!.options;
     const result = classify('budget', [[prices[0]!, prices[3]!], [prices[1]!], [prices[2]!]]);
