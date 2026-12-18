@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it, mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { WS_CLOSE_ACTIVITY_DELETED, type ActivityOverview } from '@agree-then-go/domain';
-import { deferred, listItem, overview, proposal, scheduled, TestSocket, todo, user } from './fixtures/mobile';
+import { WS_CLOSE_ACTIVITY_DELETED, type ActivityOverview, type VoteWrite } from '@agree-then-go/domain';
+import { createElement, type ReactElement } from 'react';
+import { chat, deferred, listItem, overview, proposal, scheduled, TestSocket, todo, user, voteGroup } from './fixtures/mobile';
 import { apiClient } from '../src/services/apiClient';
 import { appStore } from '../src/services/appStore';
 import { scheduleTodoReminder } from '../src/system/notifications';
+import { useConsensusFeature } from '../src/features/collab-todo/useConsensusFeature';
+
+// Exercise the same callbacks as the screen without mounting a native view.
+function consensusActions() {
+  const { renderToStaticMarkup } = require('react-dom/server') as {
+    renderToStaticMarkup(element: ReactElement): string;
+  };
+  let actions!: ReturnType<typeof useConsensusFeature>;
+  function Probe() {
+    actions = useConsensusFeature();
+    return null;
+  }
+  renderToStaticMarkup(createElement(Probe));
+  return actions;
+}
 
 let activities: string[];
 beforeEach(async () => {
@@ -15,7 +31,9 @@ beforeEach(async () => {
   mock.method(apiClient, 'listActivities', async () => ({ activities: activities.map(listItem) }));
   mock.method(apiClient, 'getActivityOverview', async (id: string) => overview(id, 3));
   mock.method(apiClient, 'getGroup', async (id: string) => ({ messages: [{ activityId: id }] }));
-  mock.method(apiClient, 'getConsensus', async () => ({ voteGroups: [], pendingProposals: [], contingencyStatus: {} }));
+  mock.method(apiClient, 'getConsensus', async () => ({
+    eventSeq: 3, voteGroups: [], pendingProposals: [], contingencyStatus: {},
+  }));
   mock.method(apiClient, 'getTodos', async (id: string) => ({ todos: [todo(id)], summary: { pendingCount: 1 } }));
   await appStore.setAuthenticatedSession('session', user);
 });
@@ -107,12 +125,141 @@ it('never restores stale todos after a live update or switch to another room', a
   assert.equal(appStore.getState().todos[0]?.activityId, 'A');
 });
 
+it('recovers the gap from 3 to 6 even when 7 arrives before the snapshot returns', async () => {
+  await appStore.selectActivity('B');
+  const slow = deferred<ReturnType<typeof chat>>();
+  mock.method(apiClient, 'getActivityOverview', async () => overview('B', 6));
+  mock.method(apiClient, 'getGroup', () => slow.promise);
+  const socket = TestSocket.latest;
+  socket.event(6, 'group.message.created', { message: chat(6).messages[0] });
+  await setImmediate();
+  socket.event(7, 'group.message.created', { message: chat(7).messages[0] });
+  slow.resolve(chat(4, 5, 6));
+  await setImmediate();
+  const state = appStore.getState();
+  assert.deepEqual(state.group?.messages.map((m) => m.id), ['4', '5', '6', '7']);
+  assert.equal(state.overview?.eventSeq, 7);
+  assert.equal(state.unreadGroupCount, 2);
+});
+
+it('replays only events after the overview and deduplicates messages already in the group read', async () => {
+  await appStore.selectActivity('B');
+  const slow = deferred<ActivityOverview>();
+  mock.method(apiClient, 'getActivityOverview', () => slow.promise);
+  mock.method(apiClient, 'getGroup', async () => chat(4, 5, 6, 7, 8));
+  const socket = TestSocket.latest;
+  for (const seq of [6, 7, 8]) {
+    socket.event(seq, 'group.message.created', { message: chat(seq).messages[0] });
+  }
+  appStore.markGroupRead();
+  slow.resolve(overview('B', 7));
+  await setImmediate();
+  const state = appStore.getState();
+  assert.deepEqual(state.group?.messages.map((m) => m.id), ['4', '5', '6', '7', '8']);
+  assert.equal(state.overview?.eventSeq, 8);
+  assert.equal(state.unreadGroupCount, 0);
+});
+
+it('discards a gap recovery and its buffered events after switching rooms', async () => {
+  await appStore.selectActivity('B');
+  const slow = deferred<ReturnType<typeof chat>>();
+  mock.method(apiClient, 'getActivityOverview', async (id: string) => overview(id, id === 'B' ? 6 : 3));
+  mock.method(apiClient, 'getGroup', (id: string) => id === 'B' ? slow.promise : { messages: [] });
+  TestSocket.latest.event(6, 'group.message.created', { message: chat(6).messages[0] });
+  await setImmediate();
+  TestSocket.latest.event(7, 'group.message.created', { message: chat(7).messages[0] });
+  await appStore.selectActivity('A');
+  slow.resolve(chat(4, 5, 6));
+  await setImmediate();
+  const state = appStore.getState();
+  assert.equal(state.overview?.activity.id, 'A');
+  assert.equal(state.overview?.eventSeq, 3);
+  assert.deepEqual(state.group?.messages, []);
+});
+
+it('does not replace two live ballots with a delayed one-ballot HTTP result', async () => {
+  await appStore.selectActivity('B');
+  const slow = deferred<VoteWrite>();
+  mock.method(apiClient, 'castVote', () => slow.promise);
+  const casting = consensusActions().castVote('group', 'am');
+  const own = voteGroup([user.id]);
+  TestSocket.latest.event(4, 'consensus.vote.changed', { voteGroup: own }, 'B', user.id);
+  TestSocket.latest.event(5, 'consensus.vote.changed', { voteGroup: voteGroup([user.id, 'peer']) });
+  slow.resolve({ voteGroup: own, eventSeq: 4 });
+  assert.equal(await casting, true);
+  const state = appStore.getState();
+  assert.equal(state.consensus?.voteGroups[0]?.totalVotes, 2);
+  assert.equal(state.consensus?.voteGroups[0]?.options[0]?.selectedByMe, true);
+  assert.equal(state.overview?.eventSeq, 5);
+});
+
+it('orders HTTP votes per group without advancing the WebSocket cursor', async () => {
+  await appStore.selectActivity('B');
+  const actions = consensusActions();
+  const results = [
+    { voteGroup: voteGroup([user.id, 'peer']), eventSeq: 6 },
+    { voteGroup: voteGroup([user.id], 'other'), eventSeq: 5 },
+    { voteGroup: voteGroup([user.id]), eventSeq: 4 },
+  ];
+  mock.method(apiClient, 'castVote', async () => results.shift());
+  for (const id of ['group', 'other', 'group']) assert.ok(await actions.castVote(id, 'am'));
+  const state = appStore.getState();
+  assert.deepEqual(state.consensus?.voteGroups.map((g) => g.totalVotes), [2, 1]);
+  assert.equal(state.overview?.eventSeq, 3);
+  TestSocket.latest.event(4, 'consensus.vote.changed', { voteGroup: voteGroup([user.id]) });
+  assert.equal(appStore.getState().consensus?.voteGroups[0]?.totalVotes, 2);
+  assert.equal(appStore.getState().overview?.eventSeq, 4);
+});
+
+it('preserves newer HTTP votes during refresh and rejects writes covered by a fresh snapshot', async () => {
+  await appStore.selectActivity('B');
+  const slow = deferred<ActivityOverview>();
+  mock.method(apiClient, 'getActivityOverview', () => slow.promise);
+  const refresh = appStore.refreshActiveActivity();
+  appStore.applyConsensusResponse({ voteGroup: voteGroup([user.id]), eventSeq: 4 });
+  slow.resolve(overview('B', 3));
+  await refresh;
+  assert.equal(appStore.getState().consensus?.voteGroups[0]?.totalVotes, 1);
+
+  mock.method(apiClient, 'getConsensus', async () => ({
+    eventSeq: 5, voteGroups: [voteGroup([user.id, 'peer'])], pendingProposals: [],
+  }));
+  await appStore.refreshActiveActivity();
+  appStore.applyConsensusResponse({ voteGroup: voteGroup([user.id]), eventSeq: 4 });
+  assert.equal(appStore.getState().consensus?.voteGroups[0]?.totalVotes, 2);
+  assert.equal(appStore.getState().overview?.eventSeq, 3);
+});
+
+it('accepts same-millisecond proposal approval over HTTP and ignores a late older response', async () => {
+  await appStore.selectActivity('B');
+  TestSocket.latest.onclose?.({ code: 1006 });
+  const actions = consensusActions();
+  mock.method(apiClient, 'createProposal', async () => ({ proposal, eventSeq: 4 }));
+  const approved = { ...proposal, approverIds: [user.id] };
+  const merged = { ...approved, status: 'merged', approverIds: [user.id, 'peer'], mergedCommitId: 'new' };
+  const results = [
+    { proposal: approved, eventSeq: 5 },
+    { proposal: merged, eventSeq: 6 },
+    { proposal: approved, eventSeq: 5 },
+  ];
+  mock.method(apiClient, 'respondProposal', async () => results.shift());
+  assert.ok(await actions.createProposal({
+    title: proposal.title, summary: proposal.summary, snapshotPatch: proposal.proposedPatch,
+  }));
+  assert.ok(await actions.respondProposal(proposal.id, 'approve'));
+  assert.deepEqual(appStore.getState().consensus?.pendingProposals, [approved]);
+  assert.ok(await actions.respondProposal(proposal.id, 'approve'));
+  assert.ok(await actions.respondProposal(proposal.id, 'approve'));
+  assert.deepEqual(appStore.getState().consensus?.pendingProposals, [merged]);
+  assert.equal(appStore.getState().overview?.negotiationSummary.pendingProposalCount, 0);
+});
+
 it('keeps one proposal and the latest vote when HTTP creation arrives last', async () => {
   await appStore.selectActivity('B');
   TestSocket.latest.event(4, 'consensus.proposal.updated', { proposal });
   const approved = { ...proposal, approverIds: [user.id] };
   TestSocket.latest.event(5, 'consensus.proposal.updated', { proposal: approved });
-  appStore.applyProposal(proposal, 'created');
+  appStore.applyConsensusResponse({ proposal, eventSeq: 4 });
   assert.deepEqual(appStore.getState().consensus?.pendingProposals, [approved]);
 });
 

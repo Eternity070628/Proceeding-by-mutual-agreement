@@ -9,13 +9,7 @@ import type {
   PlanSnapshotPatch,
   VoteGroup,
 } from '@agree-then-go/domain';
-import {
-  apiClient,
-  ApiClientError,
-  appStore,
-  normalizeVoteGroupForViewer,
-  useAppStore,
-} from '../../services';
+import { apiClient, ApiClientError, appStore, useAppStore } from '../../services';
 
 export interface ConsensusFeatureState {
   activityId: string | null;
@@ -46,7 +40,6 @@ export interface ConsensusFeatureState {
 
 export function useConsensusFeature(): ConsensusFeatureState {
   const activityId = useAppStore((s) => s.activeActivityId);
-  const viewerId = useAppStore((s) => s.user?.id ?? null);
   const consensus = useAppStore((s) => s.consensus);
 
   const [submittingVoteGroupId, setSubmittingVoteGroupId] = useState<string | null>(null);
@@ -79,15 +72,9 @@ export function useConsensusFeature(): ConsensusFeatureState {
       setError(null);
       try {
         const current = appStore.activityGuard(activityId);
-        const { voteGroup } = await apiClient.castVote(activityId, voteGroupId, optionId);
+        const result = await apiClient.castVote(activityId, voteGroupId, optionId);
         if (!current()) return false;
-        const normalized = normalizeVoteGroupForViewer(voteGroup, viewerId);
-        const currentGroups = appStore.getState().consensus?.voteGroups ?? [];
-        const updatedGroups = currentGroups.some((g) => g.id === normalized.id)
-          ? currentGroups.map((g) => (g.id === normalized.id ? normalized : g))
-          : [...currentGroups, normalized];
-
-        appStore.applyConsensusPatch({ voteGroups: updatedGroups });
+        appStore.applyConsensusResponse(result);
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '投票提交失败，请重试');
@@ -96,7 +83,7 @@ export function useConsensusFeature(): ConsensusFeatureState {
         setSubmittingVoteGroupId(null);
       }
     },
-    [activityId, viewerId],
+    [activityId],
   );
 
   const createProposal = useCallback(
@@ -117,13 +104,13 @@ export function useConsensusFeature(): ConsensusFeatureState {
       setError(null);
       try {
         const current = appStore.activityGuard(activityId);
-        const { proposal } = await apiClient.createProposal(activityId, {
+        const result = await apiClient.createProposal(activityId, {
           title: input.title.trim(),
           summary: input.summary.trim(),
           snapshotPatch: input.snapshotPatch,
         });
         if (!current()) return false;
-        appStore.applyProposal(proposal, 'created');
+        appStore.applyConsensusResponse(result);
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '提交暂存提案失败');
@@ -146,7 +133,7 @@ export function useConsensusFeature(): ConsensusFeatureState {
         const current = appStore.activityGuard(activityId);
         const res = await apiClient.respondProposal(activityId, proposalId, decision);
         if (!current()) return false;
-        appStore.applyProposal(res.proposal, 'response');
+        appStore.applyConsensusResponse({ proposal: res.proposal, eventSeq: res.eventSeq });
         if (res.mergedCommit) {
           await appStore.refreshActiveActivity();
         }

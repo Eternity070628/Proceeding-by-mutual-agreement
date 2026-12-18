@@ -109,6 +109,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     const activeCommit = activeCommitRow ? mapRowToPlanCommit(activeCommitRow) : null;
 
     const payload: ConsensusOverview = {
+      eventSeq: activity.eventSeq,
       members,
       conflicts,
       voteGroups,
@@ -189,7 +190,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       voteGroup: result.broadcastVoteGroup,
     });
 
-    return sendOk(reply, { voteGroup: result.viewerVoteGroup });
+    return sendOk(reply, { voteGroup: result.viewerVoteGroup, eventSeq: result.seq });
   });
 
   app.post('/api/v1/activities/:id/consensus/proposals', async (request, reply) => {
@@ -236,7 +237,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     });
 
     ctx.hub.broadcast(activity.id, seq, 'consensus.proposal.updated', authUser.id, { proposal });
-    return sendOk(reply, { proposal }, undefined, 201);
+    return sendOk(reply, { proposal, eventSeq: seq }, undefined, 201);
   });
 
   app.post('/api/v1/activities/:id/consensus/proposals/:pid/respond', async (request, reply) => {
@@ -418,6 +419,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     }
 
     return sendOk(reply, {
+      eventSeq: outcome.propSeq,
       proposal: outcome.proposal,
       ...(outcome.mergedCommit ? { mergedCommit: outcome.mergedCommit } : {}),
       ...(outcome.budgetSummary ? { budgetSummary: outcome.budgetSummary } : {}),

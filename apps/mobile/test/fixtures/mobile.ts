@@ -1,7 +1,7 @@
 import Module from 'node:module';
 import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
 import type {
-  ActivityListItem, ActivityOverview, PendingProposal, TodoItem, UserProfile,
+  ActivityListItem, ActivityOverview, PendingProposal, TodoItem, UserProfile, VoteGroup,
 } from '@agree-then-go/domain';
 
 function stub(name: string, exports: object) {
@@ -21,8 +21,8 @@ export class TestSocket {
     TestSocket.latest = this;
   }
   close() { this.closed = true; }
-  event(seq: number, type: string, payload: object, activityId = 'B') {
-    const event = { seq, type, activityId, actorId: 'peer', payload };
+  event(seq: number, type: string, payload: object, activityId = 'B', actorId = 'peer') {
+    const event = { seq, type, activityId, actorId, payload };
     this.onmessage?.({ data: JSON.stringify({ type: 'event', event }) });
   }
 }
@@ -54,6 +54,20 @@ export const proposal: PendingProposal = {
   title: '提案', summary: '调整预算', proposedPatch: { budgetCap: 300 }, rejectedIds: [],
   requiredMemberIds: [user.id, 'peer'], mergedCommitId: null, createdBy: user.id, createdAt,
 };
+
+export function voteGroup(voterIds: string[], id = 'group'): VoteGroup {
+  return {
+    id, title: '集合时段', exclusive: true, totalVotes: voterIds.length,
+    options: [
+      { id: 'am', label: '上午', voterIds, voterNames: voterIds, count: voterIds.length, selectedByMe: false },
+      { id: 'pm', label: '下午', voterIds: [], voterNames: [], count: 0, selectedByMe: false },
+    ],
+  };
+}
+
+export function chat(...seqs: number[]) {
+  return { messages: seqs.map((seq) => ({ id: String(seq), activityId: 'B' })) };
+}
 
 export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {
   const snapshot = createInitialPlanSnapshot({ title: id, dateLabel: '周末', memberCount: 2, budgetCap });

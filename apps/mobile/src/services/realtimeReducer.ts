@@ -4,9 +4,9 @@ import {
   type ActivityOverview,
   type AnyRealtimeEvent,
   type ConsensusOverview,
+  type ConsensusWrite,
   type FriendsOverview,
   type GroupOverview,
-  type PendingProposal,
   type TodoItem,
   type TodoSummary,
   type UserProfile,
@@ -27,6 +27,9 @@ export interface AppStoreState {
   overview: ActivityOverview | null;
   group: GroupOverview | null;
   consensus: ConsensusOverview | null;
+  // Latest changes per entity since the full snapshot, independent of the WS cursor.
+  consensusWrites: Record<string, ConsensusWrite>;
+  voteListSeq: number;
   todos: TodoItem[];
   todoSummary: TodoSummary;
   unreadGroupCount: number;
@@ -54,6 +57,8 @@ export const INITIAL_APP_STORE_STATE: AppStoreState = {
   overview: null,
   group: null,
   consensus: null,
+  consensusWrites: {},
+  voteListSeq: 0,
   todos: [],
   todoSummary: EMPTY_TODO_SUMMARY,
   unreadGroupCount: 0,
@@ -88,6 +93,8 @@ export function clearActiveActivity(state: AppStoreState): AppStoreState {
     overview: null,
     group: null,
     consensus: null,
+    consensusWrites: {},
+    voteListSeq: 0,
     todos: [],
     todoSummary: EMPTY_TODO_SUMMARY,
     unreadGroupCount: 0,
@@ -104,18 +111,43 @@ export function removeActivity(state: AppStoreState, id: string): AppStoreState 
   };
 }
 
-export function mergeProposal(
-  list: PendingProposal[],
-  incoming: PendingProposal,
-  source: 'created' | 'response' | 'event',
-): PendingProposal[] {
-  const current = list.find((p) => p.id === incoming.id);
-  if (!current) return [incoming, ...list];
-  // Creation can arrive after the WS update, even in the same millisecond.
-  if (source === 'created' || (source === 'response' && current.updatedAt >= incoming.updatedAt)) {
-    return list;
+/** HTTP and WebSocket share one server sequence for each mutation. */
+export function applyConsensusWrite(state: AppStoreState, write: ConsensusWrite): AppStoreState {
+  const { consensus, consensusWrites } = state;
+  if (!consensus || !Number.isSafeInteger(write.eventSeq)) return state;
+  const key = 'voteGroup' in write ? 'vote:' + write.voteGroup.id : 'proposal:' + write.proposal.id;
+  if (write.eventSeq <= consensus.eventSeq || write.eventSeq <= (consensusWrites[key]?.eventSeq ?? 0)) {
+    return state;
   }
-  return list.map((p) => p.id === incoming.id ? incoming : p);
+  const nextWrites = { ...consensusWrites, [key]: write };
+  if ('voteGroup' in write) {
+    if (write.eventSeq <= state.voteListSeq) return state;
+    const updated = normalizeVoteGroupForViewer(write.voteGroup, state.user?.id ?? null);
+    const groups = consensus.voteGroups;
+    const voteGroups = groups.some((g) => g.id === updated.id)
+      ? groups.map((g) => g.id === updated.id ? updated : g)
+      : [...groups, updated];
+    return { ...state, consensusWrites: nextWrites, consensus: { ...consensus, voteGroups } };
+  }
+
+  const { proposal } = write;
+  if (proposal.activityId !== state.activeActivityId) return state;
+  const list = consensus.pendingProposals;
+  const pendingProposals = list.some((p) => p.id === proposal.id)
+    ? list.map((p) => p.id === proposal.id ? proposal : p)
+    : [proposal, ...list];
+  return {
+    ...state,
+    consensusWrites: nextWrites,
+    consensus: { ...consensus, pendingProposals },
+    overview: state.overview ? {
+      ...state.overview,
+      negotiationSummary: {
+        ...state.overview.negotiationSummary,
+        pendingProposalCount: pendingProposals.filter((p) => p.status === 'pending').length,
+      },
+    } : null,
+  };
 }
 
 /**
@@ -182,13 +214,16 @@ export function applyRealtimeEventToState(
     }
 
     case 'consensus.conflicts.updated': {
-      const normalizedGroups = event.payload.voteGroups.map((vg) =>
-        normalizeVoteGroupForViewer(vg, viewerId),
-      );
+      const normalizedGroups = event.payload.voteGroups.map((vg) => {
+        const newer = state.consensusWrites['vote:' + vg.id];
+        const group = newer && 'voteGroup' in newer && newer.eventSeq > event.seq ? newer.voteGroup : vg;
+        return normalizeVoteGroupForViewer(group, viewerId);
+      });
       const conflicts = event.payload.conflicts;
 
       return {
         ...state,
+        voteListSeq: event.seq,
         overview: state.overview
           ? {
               ...state.overview,
@@ -204,51 +239,24 @@ export function applyRealtimeEventToState(
             }
           : null,
         group: state.group ? { ...state.group, conflicts } : null,
-        consensus: state.consensus
+        consensus: state.consensus && event.seq > state.consensus.eventSeq
           ? { ...state.consensus, conflicts, voteGroups: normalizedGroups }
-          : null,
+          : state.consensus,
         unreadAgreeCount: isSelfActor ? state.unreadAgreeCount : state.unreadAgreeCount + 1,
       };
     }
 
-    case 'consensus.vote.changed': {
-      const updated = normalizeVoteGroupForViewer(event.payload.voteGroup, viewerId);
-      const replaceGroup = (list: VoteGroup[]): VoteGroup[] => {
-        const exists = list.some((g) => g.id === updated.id);
-        return exists ? list.map((g) => (g.id === updated.id ? updated : g)) : [...list, updated];
-      };
-
-      return {
-        ...state,
-        overview: state.overview ? { ...state.overview, eventSeq: event.seq } : null,
-        consensus: state.consensus
-          ? { ...state.consensus, voteGroups: replaceGroup(state.consensus.voteGroups) }
-          : null,
-      };
-    }
-
+    case 'consensus.vote.changed':
     case 'consensus.proposal.updated': {
-      const updated = event.payload.proposal;
-      const nextProposals = state.consensus
-        ? mergeProposal(state.consensus.pendingProposals, updated, 'event')
-        : [];
-
+      const next = applyConsensusWrite(state, event.type === 'consensus.vote.changed'
+        ? { voteGroup: event.payload.voteGroup, eventSeq: event.seq }
+        : { proposal: event.payload.proposal, eventSeq: event.seq });
       return {
-        ...state,
-        overview: state.overview
-          ? {
-              ...state.overview,
-              eventSeq: event.seq,
-              negotiationSummary: {
-                ...state.overview.negotiationSummary,
-                pendingProposalCount: nextProposals.filter((p) => p.status === 'pending').length,
-              },
-            }
-          : null,
-        consensus: state.consensus
-          ? { ...state.consensus, pendingProposals: nextProposals }
-          : null,
-        unreadAgreeCount: isSelfActor ? state.unreadAgreeCount : state.unreadAgreeCount + 1,
+        ...next,
+        overview: next.overview ? { ...next.overview, eventSeq: event.seq } : null,
+        unreadAgreeCount: event.type === 'consensus.proposal.updated' && !isSelfActor
+          ? state.unreadAgreeCount + 1
+          : state.unreadAgreeCount,
       };
     }
 

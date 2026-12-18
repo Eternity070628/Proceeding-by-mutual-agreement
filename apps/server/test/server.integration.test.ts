@@ -667,13 +667,15 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       const votePromise = clientBob.waitForFrame(
         (f) => f.type === 'event' && f.event.type === 'consensus.vote.changed',
       );
-      await harness.requestJson('POST', `/api/v1/activities/${activity.id}/consensus/vote`, {
-        token: alice.token,
-        body: { voteGroupId: vg.id, optionId: vg.options[0]!.id },
-      });
+      const voteResponse = await harness.requestJson<{ eventSeq: number }>(
+        'POST', `/api/v1/activities/${activity.id}/consensus/vote`,
+        { token: alice.token, body: { voteGroupId: vg.id, optionId: vg.options[0]!.id } },
+      );
+      assert.ok(voteResponse.payload.ok);
       const voteFrame = await votePromise;
       assert.equal(voteFrame.type, 'event');
       if (voteFrame.type === 'event' && voteFrame.event.type === 'consensus.vote.changed') {
+        assert.equal(voteResponse.payload.data.eventSeq, voteFrame.event.seq);
         assert.equal(voteFrame.event.payload.voteGroup.options[0]?.selectedByMe, false);
       }
 
@@ -889,6 +891,53 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         assert.equal(list.payload.data.activities.find((item) => item.activity.id === id)?.activity.budgetCap, cap);
         assert.equal(harness.built.ctx.db.prepare('SELECT budget_cap FROM activities WHERE id = ?').get(id)?.budget_cap, cap);
       }
+    } finally {
+      await peer.close();
+    }
+  });
+  it('matches proposal HTTP sequence numbers to broadcasts, including the separate merge event', async () => {
+    const base = '/api/v1/activities';
+    const created = await harness.requestJson<{ activity: Activity }>('POST', base, {
+      token: alice.token,
+      body: { title: '协商序号', category: 'outing', dateLabel: '周日', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const { id, inviteCode } = created.payload.data.activity;
+    const joined = await harness.requestJson('POST', base + '/join', {
+      token: bob.token, body: { inviteCode },
+    });
+    assert.equal(joined.status, 201);
+    const peer = await harness.connectWs({ token: bob.token, activityId: id });
+    const path = base + '/' + id + '/consensus';
+    try {
+      let previous = 0;
+      let pid = '';
+      for (const [token, expectedApprovals] of [[alice.token, 0], [alice.token, 1], [bob.token, 2]] as const) {
+        const route = path + '/proposals' + (pid ? '/' + pid + '/respond' : '');
+        const body = pid
+          ? { decision: 'approve' }
+          : { title: '调整预算', summary: '下调预算上限', snapshotPatch: { budgetCap: 180 } };
+        const res = await harness.requestJson<{ eventSeq: number; proposal: PendingProposal }>(
+          'POST', route, { token, body },
+        );
+        assert.ok(res.payload.ok);
+        const { proposal, eventSeq } = res.payload.data;
+        pid = proposal.id;
+        const frame = await peer.waitForFrame((f) => f.type === 'event'
+          && f.event.type === 'consensus.proposal.updated'
+          && f.event.payload.proposal.approverIds.length === expectedApprovals);
+        assert.ok(frame.type === 'event' && frame.event.type === 'consensus.proposal.updated');
+        assert.deepEqual(frame.event.payload.proposal, proposal);
+        assert.equal(eventSeq, frame.event.seq);
+        assert.ok(eventSeq > previous);
+        previous = eventSeq;
+      }
+      const version = await peer.waitForFrame((f) => f.type === 'event' && f.event.type === 'version.active.changed');
+      assert.ok(version.type === 'event');
+      assert.equal(version.event.seq, previous + 1);
+      const snapshot = await harness.requestJson<ConsensusOverview>('GET', path, { token: bob.token });
+      assert.ok(snapshot.payload.ok);
+      assert.equal(snapshot.payload.data.eventSeq, version.event.seq);
     } finally {
       await peer.close();
     }

@@ -4,9 +4,9 @@ import {
   type ActivityOverview,
   type AnyRealtimeEvent,
   type ConsensusOverview,
+  type ConsensusWrite,
   type FriendsOverview,
   type GroupOverview,
-  type PendingProposal,
   type TodoItem,
   type TodoSummary,
   type UserProfile,
@@ -18,10 +18,10 @@ import {
 } from '../system/notifications';
 import { ApiClientError, apiClient } from './apiClient';
 import {
+  applyConsensusWrite,
   applyRealtimeEventToState,
   clearActiveActivity,
   removeActivity,
-  mergeProposal,
   INITIAL_APP_STORE_STATE,
   normalizeVoteGroupForViewer,
   type AppStoreState,
@@ -37,7 +37,7 @@ class AppStore {
   private session = 0;
   private selection = 0;
   private listRequest = 0;
-  private snapshotRequest = 0;
+  private snapshotEvents: AnyRealtimeEvent[] | null = null;
   private todoRequest = 0;
   private readonly wsManager: RealtimeRoomManager;
 
@@ -51,6 +51,7 @@ class AppStore {
           void this.handleActivityDeleted(event.activityId);
           return;
         }
+        this.snapshotEvents?.push(event);
         this.state = applyRealtimeEventToState(this.state, event);
         this.emit();
       },
@@ -104,6 +105,7 @@ class AppStore {
   private resetSession(status: 'loading' | 'unauthenticated'): number {
     this.session++;
     this.selection++;
+    this.snapshotEvents = null;
     this.wsManager.disconnect();
     apiClient.setToken(null);
     this.setState({ ...INITIAL_APP_STORE_STATE, authStatus: status });
@@ -251,10 +253,12 @@ class AppStore {
   public async refreshActiveActivity(): Promise<void> {
     const { activeActivityId: activityId, token } = this.state;
     if (!activityId || !token) return;
-    const request = ++this.snapshotRequest;
+    // The buffer also identifies the current request. Superseded reads cannot publish.
+    const events: AnyRealtimeEvent[] = [];
+    this.snapshotEvents = events;
     const todoRequest = ++this.todoRequest;
     const current = this.activityGuard(activityId);
-    const valid = () => current() && request === this.snapshotRequest;
+    const valid = () => current() && this.snapshotEvents === events;
     const startSeq = this.wsManager.getLastSeq();
     // Establish a sequence baseline first so changes during the other reads can be
     // detected on connect. A parallel overview could otherwise skip an unseen event.
@@ -268,7 +272,11 @@ class AppStore {
       ]);
       return { overview, group, consensus, todoRes };
     };
-    const snapshot = await readSnapshot().catch(async (err: unknown) => {
+    let snapshot: Awaited<ReturnType<typeof readSnapshot>>;
+    try {
+      snapshot = await readSnapshot();
+      if (!snapshot || !valid()) return;
+    } catch (err) {
       if (!valid()) return;
       if (err instanceof ApiClientError && err.code === 'RESOURCE_NOT_FOUND') {
         // A missing snapshot can also produce a 404. Confirm membership before removing the room.
@@ -279,9 +287,9 @@ class AppStore {
         return;
       }
       throw err;
-    });
-    if (!snapshot || !valid()) return;
-    if (this.wsManager.getLastSeq() !== startSeq) return;
+    } finally {
+      if (this.snapshotEvents === events) this.snapshotEvents = null;
+    }
     const { overview, group, consensus, todoRes } = snapshot;
 
     const viewerId = this.state.user?.id ?? null;
@@ -289,6 +297,10 @@ class AppStore {
       ...overview,
       activity: { ...overview.activity, budgetCap: overview.activeCommit.snapshot.budgetCap },
       budgetSummary: deriveBudgetSummary(overview.activeCommit.snapshot),
+      negotiationSummary: {
+        ...overview.negotiationSummary,
+        pendingProposalCount: consensus.pendingProposals.filter((p) => p.status === 'pending').length,
+      },
     };
     const normalizedConsensus: ConsensusOverview = {
       ...consensus,
@@ -299,8 +311,10 @@ class AppStore {
       todos: this.state.todos,
       summary: this.state.todoSummary,
     };
-    this.wsManager.connect(token, activityId, normalizedOverview.eventSeq);
-    this.setState({
+    let next: AppStoreState = {
+      ...this.state,
+      consensusWrites: {},
+      voteListSeq: consensus.eventSeq,
       activities: this.state.activities.map((item) => item.activity.id === activityId ? {
         ...item,
         activity: normalizedOverview.activity,
@@ -315,6 +329,22 @@ class AppStore {
       todos,
       todoSummary: summary,
       bellBadgeCount: summary.pendingCount,
+    };
+    // The manager has already checked room identity and monotonic delivery.
+    // Only replay the suffix missing from the snapshot, without double-counting unread events.
+    for (const event of events) {
+      if (event.seq > overview.eventSeq) next = applyRealtimeEventToState(next, event);
+    }
+    // A write may have completed over HTTP alone while the snapshot was in flight.
+    for (const write of Object.values(this.state.consensusWrites)) {
+      next = applyConsensusWrite(next, write);
+    }
+    this.wsManager.connect(token, activityId, next.overview?.eventSeq ?? overview.eventSeq);
+    this.setState({
+      ...next,
+      wsStatus: this.wsManager.getState(),
+      unreadAgreeCount: this.state.unreadAgreeCount,
+      unreadGroupCount: this.state.unreadGroupCount,
     });
   }
 
@@ -355,29 +385,11 @@ class AppStore {
     this.setState({ group: { ...this.state.group, ...patch } });
   }
 
-  public applyProposal(proposal: PendingProposal, source: 'created' | 'response'): void {
-    const { consensus, activeActivityId } = this.state;
-    if (!consensus || proposal.activityId !== activeActivityId) return;
-    const pendingProposals = mergeProposal(consensus.pendingProposals, proposal, source);
-    if (pendingProposals === consensus.pendingProposals) return;
-    const { overview } = this.state;
-    this.setState({
-      consensus: { ...consensus, pendingProposals },
-      overview: overview ? {
-        ...overview,
-        negotiationSummary: {
-          ...overview.negotiationSummary,
-          pendingProposalCount: pendingProposals.filter((p) => p.status === 'pending').length,
-        },
-      } : null,
-    });
-  }
-
-  public applyConsensusPatch(patch: Partial<ConsensusOverview>): void {
-    if (!this.state.consensus) {
-      return;
-    }
-    this.setState({ consensus: { ...this.state.consensus, ...patch } });
+  public applyConsensusResponse(write: ConsensusWrite): void {
+    const next = applyConsensusWrite(this.state, write);
+    if (next === this.state) return;
+    this.state = next;
+    this.emit();
   }
 
   private setState(partial: Partial<AppStoreState>): void {

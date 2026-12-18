@@ -271,10 +271,10 @@ export interface VoteGroup {
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /activities/:id/consensus` | — | `{ members, conflicts, voteGroups, pendingProposals, contingencyStatus }` | 拉取协商页全量视图 |
-| `POST /activities/:id/consensus/vote` | `{ voteGroupId, optionId }` | `{ voteGroup }` | 单事务原子执行投票 / 改选回退 / 再次点击取消，广播 `consensus.vote.changed` |
-| `POST /activities/:id/consensus/proposals` | `{ title, summary, snapshotPatch }` | `{ proposal }` | 创建待全员确认的折中方案暂存项 |
-| `POST /activities/:id/consensus/proposals/:pid/respond` | `{ decision: 'approve' \| 'reject' }` | `{ proposal, mergedCommit?, budgetSummary? }` | 成员对暂存项表态；全员同意自动在事务内生成新版本 Commit 并广播 |
+| `GET /activities/:id/consensus` | — | `{ eventSeq, members, conflicts, voteGroups, pendingProposals, contingencyStatus }` | 拉取协商页全量视图 |
+| `POST /activities/:id/consensus/vote` | `{ voteGroupId, optionId }` | `{ voteGroup, eventSeq }` | 单事务原子执行投票 / 改选回退 / 再次点击取消，广播 `consensus.vote.changed` |
+| `POST /activities/:id/consensus/proposals` | `{ title, summary, snapshotPatch }` | `{ proposal, eventSeq }` | 创建待全员确认的折中方案暂存项 |
+| `POST /activities/:id/consensus/proposals/:pid/respond` | `{ decision: 'approve' \| 'reject' }` | `{ proposal, eventSeq, mergedCommit?, budgetSummary? }` | 成员对暂存项表态；全员同意自动在事务内生成新版本 Commit 并广播 |
 | `POST /activities/:id/consensus/contingency` | `{ enable: boolean }` | `{ activeBranch, activeCommit, budgetSummary }` | 采纳或驳回雨备/应急分支，采纳即切换至 `plan-b` |
 
 ### 7. 气象与类 Git 版本控制
@@ -303,7 +303,8 @@ export interface VoteGroup {
 ## 四、WebSocket 实时同步协议
 
 - **连接保活**：服务端每 `25s` 发送心跳转发帧，客户端断线按指数退避重连（`1s → 2s → 4s → 最大 15s`）。
-- **防乱序与断线补拉**：每条广播事件携带房间内严格递增的 `seq`；客户端重连时附带 `sinceSeq`，若落后于服务端最新 `eventSeq`，直接拉取一次 `/activities/:id/overview` 快速收敛状态。
+- **防乱序与断线补拉**：每条广播事件携带房间内严格递增的 `seq`；客户端重连时附带 `sinceSeq`，若序号落后或出现缺口，重新拉取活动快照，并按序重放补拉期间晚于快照的事件。重放不重复计入未读数。
+- **协商响应排序**：协商全量视图的 `eventSeq` 表示快照覆盖的活动序号。投票、创建提案、表态响应中的 `eventSeq` 与对应投票或提案广播的 `seq` 一致。提案转正使用提案事件的序号，后续版本变更有独立序号。客户端按投票组或提案 ID 比较版本，单项 HTTP 响应不推进整个房间的同步序号。
 
 ### 广播消息格式
 ```json

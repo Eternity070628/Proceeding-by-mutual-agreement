@@ -21,7 +21,7 @@ import type {
   IntakeQuestion,
   IntakeState,
   OrchestratorTraceStep,
-  PendingProposal,
+  ProposalWrite,
   PlanBranchName,
   PlanCommit,
   PlanSnapshot,
@@ -35,7 +35,7 @@ import type {
   UserPreferenceTag,
   UserProfile,
   VersionsOverview,
-  VoteGroup,
+  VoteWrite,
   WeatherForecast,
 } from '@agree-then-go/domain';
 import { getApiBaseUrl } from './config';
@@ -298,7 +298,7 @@ export class ApiClient {
     activityId: string,
     voteGroupId: string,
     optionId: string,
-  ): Promise<{ voteGroup: VoteGroup }> {
+  ): Promise<VoteWrite> {
     return this.request('POST', `/activities/${encodeURIComponent(activityId)}/consensus/vote`, {
       voteGroupId,
       optionId,
@@ -308,7 +308,7 @@ export class ApiClient {
   public createProposal(
     activityId: string,
     input: { title: string; summary: string; snapshotPatch: PlanSnapshotPatch },
-  ): Promise<{ proposal: PendingProposal }> {
+  ): Promise<ProposalWrite> {
     return this.request(
       'POST',
       `/activities/${encodeURIComponent(activityId)}/consensus/proposals`,
@@ -320,8 +320,7 @@ export class ApiClient {
     activityId: string,
     proposalId: string,
     decision: 'approve' | 'reject',
-  ): Promise<{
-    proposal: PendingProposal;
+  ): Promise<ProposalWrite & {
     mergedCommit?: PlanCommit;
     budgetSummary?: BudgetSummary;
   }> {

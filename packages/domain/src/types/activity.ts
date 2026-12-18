@@ -113,7 +113,21 @@ export interface GroupOverview {
   conflicts: ConflictItem[];
 }
 
+export interface VoteWrite {
+  eventSeq: number;
+  voteGroup: VoteGroup;
+}
+
+export interface ProposalWrite {
+  eventSeq: number;
+  proposal: PendingProposal;
+}
+
+export type ConsensusWrite = VoteWrite | ProposalWrite;
+
 export interface ConsensusOverview {
+  /** Activity sequence covered by the full consensus snapshot. */
+  eventSeq: number;
   members: ActivityMember[];
   conflicts: ConflictItem[];
   voteGroups: VoteGroup[];
