@@ -8,12 +8,12 @@ import type {
 import {
   buildVoteOptionsFromPositions,
   extractActivityPoles,
-  extractTimeBuckets,
+  parseTimeRanges,
   hasCommonToken,
   hasExactIntersection,
   hasFoodHardConflict,
   parseBudgetRanges,
-  rangesOverlap,
+  hasCommonRange,
 } from './dimensionAnalyzers';
 
 export interface GroupParticipant {
@@ -114,15 +114,11 @@ function classifySingleDimension(
   const exactOverlap = hasExactIntersection(answerLists);
 
   if (dimension === 'time') {
-    const bucketSets = answerLists.map((list) => extractTimeBuckets(list));
-    const allHaveBuckets = bucketSets.every((s) => s.size > 0);
-    const bucketOverlap =
-      allHaveBuckets &&
-      (['morning', 'afternoon', 'evening'] as const).some((bucket) =>
-        bucketSets.every((set) => set.has(bucket)),
-      );
-
-    if (exactOverlap || bucketOverlap) {
+    const windows = answerLists.map(parseTimeRanges);
+    const compatible = windows.every((ranges) => ranges.length > 0)
+      ? hasCommonRange(windows, 'half-open')
+      : exactOverlap;
+    if (compatible) {
       return {
         conflict: {
           id: `cnf_${dimension}`,
@@ -221,15 +217,11 @@ function classifySingleDimension(
     };
   }
 
-  const memberRanges = answerLists.map((list) => parseBudgetRanges(list));
-  const allParsed = memberRanges.every((ranges) => ranges.length > 0);
-  const allPairwiseOverlap =
-    allParsed &&
-    memberRanges.every((rangesA, i) =>
-      memberRanges.every((rangesB, j) => i === j || rangesOverlap(rangesA, rangesB)),
-    );
-
-  if (exactOverlap || allPairwiseOverlap) {
+  const budgets = answerLists.map(parseBudgetRanges);
+  const compatible = budgets.every((ranges) => ranges.length > 0)
+    ? hasCommonRange(budgets, 'closed')
+    : exactOverlap;
+  if (compatible) {
     return {
       conflict: {
         id: `cnf_${dimension}`,

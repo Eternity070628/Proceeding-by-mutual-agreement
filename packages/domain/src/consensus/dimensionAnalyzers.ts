@@ -1,9 +1,8 @@
 import type { ConflictDimension, MemberPosition, VoteOptionDefinition } from '../types';
 
-export type TimeBucket = 'morning' | 'afternoon' | 'evening';
 export type ActivityPole = 'relaxed_indoor' | 'high_outdoor';
 
-export interface BudgetRange {
+export interface Interval {
   min: number;
   max: number;
 }
@@ -27,44 +26,28 @@ export function hasCommonToken(answerSets: readonly (readonly string[])[]): bool
   );
 }
 
-export function extractTimeBuckets(answers: readonly string[]): Set<TimeBucket> {
-  const buckets = new Set<TimeBucket>();
-  for (const raw of answers) {
-    const text = raw.toLowerCase();
-    if (text.includes('全天') || text.includes('都可以') || text.includes('随时')) {
-      buckets.add('morning');
-      buckets.add('afternoon');
-      buckets.add('evening');
-      continue;
+// Time windows are half-open. A shared endpoint alone gives no time to meet.
+export function parseTimeRanges(answers: readonly string[]): Interval[] {
+  const ranges: Interval[] = [];
+  for (const text of answers) {
+    const windows = text.matchAll(
+      /\b([01]?\d|2[0-3])[:：]([0-5]\d)\s*[-~～到至–—]\s*([01]?\d|2[0-3])[:：]([0-5]\d)\b/g,
+    );
+    let explicit = false;
+    for (const [, h1, m1, h2, m2] of windows) {
+      explicit = true;
+      const min = Number(h1) * 60 + Number(m1);
+      const max = Number(h2) * 60 + Number(m2);
+      if (min < max) ranges.push({ min, max });
     }
-    if (
-      text.includes('上午') ||
-      text.includes('早上') ||
-      text.includes('早起') ||
-      /\b0?[789]:\d{2}/.test(text) ||
-      /\b1[01]:\d{2}/.test(text)
-    ) {
-      buckets.add('morning');
-    }
-    if (
-      text.includes('午后') ||
-      text.includes('下午') ||
-      text.includes('中午') ||
-      /\b1[234567]:\d{2}/.test(text)
-    ) {
-      buckets.add('afternoon');
-    }
-    if (
-      text.includes('傍晚') ||
-      text.includes('晚上') ||
-      text.includes('夜场') ||
-      text.includes('晚间') ||
-      /\b(18|19|20|21|22|23):\d{2}/.test(text)
-    ) {
-      buckets.add('evening');
-    }
+    if (explicit) continue;
+
+    if (/全天|都可以|随时/.test(text)) ranges.push({ min: 0, max: 1440 });
+    if (/上午|早上|早起|\b(?:0?[789]|1[01]):\d{2}/.test(text)) ranges.push({ min: 0, max: 720 });
+    if (/午后|下午|中午|\b1[2-7]:\d{2}/.test(text)) ranges.push({ min: 720, max: 1080 });
+    if (/傍晚|晚上|夜场|晚间|\b(?:1[89]|2[0-3]):\d{2}/.test(text)) ranges.push({ min: 1080, max: 1440 });
   }
-  return buckets;
+  return ranges;
 }
 
 export function extractActivityPoles(answers: readonly string[]): Set<ActivityPole> {
@@ -96,8 +79,8 @@ export function extractActivityPoles(answers: readonly string[]): Set<ActivityPo
   return poles;
 }
 
-export function parseBudgetRanges(answers: readonly string[]): BudgetRange[] {
-  const ranges: BudgetRange[] = [];
+export function parseBudgetRanges(answers: readonly string[]): Interval[] {
+  const ranges: Interval[] = [];
   for (const text of answers) {
     const rangeMatch = text.match(/(\d+)\s*[-~～到至]\s*(\d+)/);
     if (rangeMatch && rangeMatch[1] && rangeMatch[2]) {
@@ -113,7 +96,7 @@ export function parseBudgetRanges(answers: readonly string[]): BudgetRange[] {
     }
     const minMatch = text.match(/(\d+)\s*(?:元|块)?\s*(?:以上|起步|起)/);
     if (minMatch && minMatch[1]) {
-      ranges.push({ min: Number(minMatch[1]), max: 100000 });
+      ranges.push({ min: Number(minMatch[1]), max: Infinity });
       continue;
     }
     const singleMatch = text.match(/(\d+)/);
@@ -125,8 +108,40 @@ export function parseBudgetRanges(answers: readonly string[]): BudgetRange[] {
   return ranges;
 }
 
-export function rangesOverlap(a: readonly BudgetRange[], b: readonly BudgetRange[]): boolean {
-  return a.some((ra) => b.some((rb) => ra.min <= rb.max && rb.min <= ra.max));
+function union(ranges: Interval[]): Interval[] {
+  const result: Interval[] = [];
+  for (const range of [...ranges].sort((a, b) => a.min - b.min)) {
+    const last = result.at(-1);
+    if (last && range.min <= last.max) {
+      last.max = Math.max(last.max, range.max);
+    } else {
+      result.push({ ...range });
+    }
+  }
+  return result;
+}
+
+// Combine each person's alternatives before intersecting across the whole group.
+export function hasCommonRange(choices: Interval[][], endpoints: 'closed' | 'half-open'): boolean {
+  let common = union(choices[0] ?? []);
+  for (const ranges of choices.slice(1)) {
+    const next: Interval[] = [];
+    const options = union(ranges);
+    let i = 0;
+    let j = 0;
+    while (i < common.length && j < options.length) {
+      const a = common[i]!;
+      const b = options[j]!;
+      const min = Math.max(a.min, b.min);
+      const max = Math.min(a.max, b.max);
+      if (min < max || (endpoints === 'closed' && min === max)) next.push({ min, max });
+      if (a.max <= b.max) i++;
+      if (b.max <= a.max) j++;
+    }
+    if (!next.length) return false;
+    common = next;
+  }
+  return common.length > 0;
 }
 
 export function hasFoodHardConflict(positions: readonly MemberPosition[]): boolean {

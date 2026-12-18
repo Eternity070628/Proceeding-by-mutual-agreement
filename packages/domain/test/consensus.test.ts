@@ -67,6 +67,36 @@ describe('Intake validation and question generation', () => {
 });
 
 describe('Conflict classification precision', () => {
+  function classify(dimension: 'time' | 'budget', selections: string[][]) {
+    const members = FIXTURE_MEMBERS.slice(0, selections.length);
+    return classifyGroupConflicts({
+      members,
+      dimensions: [dimension],
+      answers: members.map((member, i) => ({
+        ...member, dimension, selectedOptions: selections[i]!, customText: '',
+      })),
+    });
+  }
+
+  it('uses full time windows before labels and requires a positive overlap', () => {
+    const times = createGroupIntakeQuestions('outing').find((q) => q.dimension === 'time')!.options;
+    for (const pair of [[times[0]!, times[1]!], [times[1]!, times[2]!], ['上午 09:00-10:00', '上午 10:30-11:30']]) {
+      const result = classify('time', pair.map((option) => [option]));
+      assert.equal(result.conflicts[0]?.severity, 'hard_conflict');
+      assert.equal(result.voteGroupSeeds[0]?.conflictDimension, 'time');
+    }
+    assert.equal(classify('time', [[times[0]!, '周六'], [times[1]!, '周六']]).voteGroupSeeds.length, 1);
+    assert.equal(classify('time', [[times[0]!, times[1]!], ['14:00-15:00'], ['下午']]).voteGroupSeeds.length, 0);
+  });
+
+  it('intersects all budget unions, preserving gaps and shared endpoints', () => {
+    const prices = createGroupIntakeQuestions('outing').find((q) => q.dimension === 'budget')!.options;
+    const result = classify('budget', [[prices[0]!, prices[3]!], [prices[1]!], [prices[2]!]]);
+    assert.equal(result.conflicts[0]?.severity, 'hard_conflict');
+    assert.equal(result.voteGroupSeeds[0]?.conflictDimension, 'budget');
+    assert.equal(classify('budget', [[prices[1]!], [prices[2]!], [prices[0]!, prices[1]!]]).voteGroupSeeds.length, 0);
+  });
+
   it('accurately separates hard_conflict from compatible_diff and generates vote seeds', () => {
     const result = classifyGroupConflicts({
       members: FIXTURE_MEMBERS,
