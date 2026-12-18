@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
+import { once } from 'node:events';
+import { WS_CLOSE_ACTIVITY_DELETED } from '@agree-then-go/domain';
 import type {
   Activity,
   ActivityListItem,
@@ -770,6 +772,10 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(outsiderExport.payload.data.todos.length, 0);
     }
 
+    const clients = await Promise.all([alice, bob].map(({ token }) =>
+      harness.connectWs({ token, activityId: activity.id }),
+    ));
+    const closed = clients.map(({ ws }) => once(ws, 'close', { signal: AbortSignal.timeout(3000) }));
     const deleteRes = await harness.requestJson<{ deletedId: string }>(
       'DELETE',
       `/api/v1/activities/${activity.id}`,
@@ -777,6 +783,16 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     );
     assert.equal(deleteRes.status, 200);
     assert.equal(deleteRes.payload.ok, true);
+
+    try {
+      for (const client of clients) {
+        await client.waitForFrame((f) => f.type === 'event' && f.event.type === 'activity.deleted');
+      }
+      for (const [code] of await Promise.all(closed)) assert.equal(code, WS_CLOSE_ACTIVITY_DELETED);
+      assert.equal(harness.built.ctx.hub.getRoomSize(activity.id), 0);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+    }
 
     const tablesToCheck = [
       'activities',
@@ -803,5 +819,78 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       .prepare('SELECT COUNT(*) AS cnt FROM vote_ballots')
       .get() as { cnt: number };
     assert.equal(residualBallots.cnt, 0, 'vote_ballots must be cascade cleared');
+  });
+  it('updates pending approvals on both join paths and restores branch budgets online and on reload', async () => {
+    const base = '/api/v1/activities';
+    const created = await harness.requestJson<{ activity: Activity }>('POST', base, {
+      token: alice.token,
+      body: { title: '预算测试', category: 'outing', dateLabel: '周六', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const { id, inviteCode } = created.payload.data.activity;
+    const path = base + '/' + id;
+    const toggle = (enable: boolean) => harness.requestJson('POST', path + '/consensus/contingency', {
+      token: alice.token, body: { enable },
+    });
+    assert.equal((await toggle(true)).status, 200);
+    const proposals = path + '/consensus/proposals';
+    const createdProposal = await harness.requestJson<{ proposal: PendingProposal }>('POST', proposals, {
+      token: alice.token,
+      body: { title: '雨备预算', summary: '调整预算', snapshotPatch: { budgetCap: 300 } },
+    });
+    assert.ok(createdProposal.payload.ok);
+    const pid = createdProposal.payload.data.proposal.id;
+    const approve = async (token: string) => {
+      const res = await harness.requestJson<{ proposal: PendingProposal }>(
+        'POST', proposals + '/' + pid + '/respond', { token, body: { decision: 'approve' } },
+      );
+      assert.ok(res.payload.ok);
+      return res.payload.data.proposal;
+    };
+
+    const owner = await harness.connectWs({ token: alice.token, activityId: id });
+    try {
+      await harness.requestJson('POST', base + '/join', { token: charlie.token, body: { inviteCode } });
+      await owner.waitForFrame((f) => f.type === 'event' && f.event.type === 'consensus.proposal.updated'
+        && f.event.payload.proposal.requiredMemberIds.includes(charlie.user.id));
+      assert.equal((await approve(alice.token)).status, 'pending');
+      await harness.requestJson('POST', path + '/invite-friend', {
+        token: alice.token, body: { friendUserId: bob.user.id },
+      });
+      await owner.waitForFrame((f) => f.type === 'event' && f.event.type === 'consensus.proposal.updated'
+        && f.event.payload.proposal.requiredMemberIds.includes(bob.user.id)
+        && f.event.payload.proposal.approverIds.includes(alice.user.id));
+      // Simulate a pending record from before the membership fix.
+      harness.built.ctx.db.prepare('UPDATE pending_proposals SET required_member_ids_json = ? WHERE id = ?')
+        .run(JSON.stringify([alice.user.id, charlie.user.id]), pid);
+      assert.equal((await approve(charlie.token)).status, 'pending');
+      assert.equal((await approve(bob.token)).status, 'merged');
+    } finally {
+      await owner.close();
+    }
+
+    const peer = await harness.connectWs({ token: bob.token, activityId: id });
+    try {
+      for (const enable of [false, true]) {
+        const cap = enable ? 300 : 200;
+        assert.equal((await toggle(enable)).status, 200);
+        const frame = await peer.waitForFrame((f) => f.type === 'event'
+          && f.event.type === 'version.active.changed' && f.event.payload.activeBranch === (enable ? 'plan-b' : 'main'));
+        assert.ok(frame.type === 'event' && frame.event.type === 'version.active.changed');
+        assert.equal(frame.event.payload.activeCommit.snapshot.budgetCap, cap);
+        assert.equal(frame.event.payload.budgetSummary.budgetCap, cap);
+        const opts = { token: bob.token };
+        const overview = await harness.requestJson<ActivityOverview>('GET', path + '/overview', opts);
+        assert.ok(overview.payload.ok);
+        assert.equal(overview.payload.data.activity.budgetCap, cap);
+        assert.equal(overview.payload.data.budgetSummary.budgetCap, cap);
+        const list = await harness.requestJson<{ activities: ActivityListItem[] }>('GET', base, opts);
+        assert.ok(list.payload.ok);
+        assert.equal(list.payload.data.activities.find((item) => item.activity.id === id)?.activity.budgetCap, cap);
+        assert.equal(harness.built.ctx.db.prepare('SELECT budget_cap FROM activities WHERE id = ?').get(id)?.budget_cap, cap);
+      }
+    } finally {
+      await peer.close();
+    }
   });
 });

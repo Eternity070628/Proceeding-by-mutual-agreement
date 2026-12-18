@@ -4,6 +4,7 @@ import type { GroupIntakeState } from './intake';
 import type { BudgetSummary, PendingProposal, PlanBranchName, PlanCommit } from './itinerary';
 
 export type RealtimeEventType =
+  | 'activity.deleted'
   | 'group.message.created'
   | 'group.member.joined'
   | 'group.intake.updated'
@@ -14,6 +15,7 @@ export type RealtimeEventType =
   | 'todo.list.synced';
 
 export interface RealtimeEventPayloadMap {
+  'activity.deleted': Record<string, never>;
   'group.message.created': {
     message: GroupMessage;
   };
@@ -95,6 +97,7 @@ export type WsServerFrame =
 export const WS_CLOSE_MISSING_ACTIVITY_ID = 4400;
 export const WS_CLOSE_AUTH_UNAUTHORIZED = 4401;
 export const WS_CLOSE_ACTIVITY_FORBIDDEN = 4403;
+export const WS_CLOSE_ACTIVITY_DELETED = 4404;
 
 export type WsClientFrame =
   | {

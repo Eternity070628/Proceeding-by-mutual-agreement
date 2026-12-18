@@ -7,6 +7,8 @@ export type NotificationPermissionState = 'granted' | 'denied' | 'undetermined' 
 export interface InAppReminderEvent {
   id: string;
   todoId: string;
+  activityId: string;
+  userId: string;
   title: string;
   body: string;
   createdAt: string;
@@ -21,7 +23,14 @@ export interface ScheduleReminderResult {
 
 type InAppReminderListener = (event: InAppReminderEvent) => void;
 
-const scheduledIdByTodo = new Map<string, string>();
+// Keep cancellation ordered with in-flight schedules, including permission prompts.
+let pending: Promise<void> = Promise.resolve();
+
+function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pending.then(operation);
+  pending = result.then(() => undefined, () => undefined);
+  return result;
+}
 const inAppListeners = new Set<InAppReminderListener>();
 
 export function subscribeInAppReminders(listener: InAppReminderListener): () => void {
@@ -31,10 +40,12 @@ export function subscribeInAppReminders(listener: InAppReminderListener): () => 
   };
 }
 
-function emitInAppReminder(todo: TodoItem, body: string): void {
+function emitInAppReminder(todo: TodoItem, body: string, userId: string): void {
   const event: InAppReminderEvent = {
     id: `rem_${Date.now()}_${todo.id}`,
     todoId: todo.id,
+    activityId: todo.activityId,
+    userId,
     title: `待办提醒：${todo.title}`,
     body,
     createdAt: new Date().toISOString(),
@@ -96,9 +107,18 @@ function computeTriggerSeconds(todo: TodoItem): number {
  * Schedules a local reminder for a todo item.
  * Automatically degrades to an in-app banner on Web or when notification permission is denied.
  */
-export async function scheduleTodoReminder(
+export function scheduleTodoReminder(
   todo: TodoItem,
   notificationsEnabled: boolean,
+  userId: string,
+): Promise<ScheduleReminderResult> {
+  return enqueue(() => schedule(todo, notificationsEnabled, userId));
+}
+
+async function schedule(
+  todo: TodoItem,
+  notificationsEnabled: boolean,
+  userId: string,
 ): Promise<ScheduleReminderResult> {
   if (!notificationsEnabled) {
     return {
@@ -109,7 +129,7 @@ export async function scheduleTodoReminder(
   }
 
   if (todo.done) {
-    await cancelTodoReminder(todo.id);
+    await cancelMatching(userId, todo.activityId, todo.id);
     return {
       scheduled: false,
       mode: 'disabled',
@@ -120,7 +140,7 @@ export async function scheduleTodoReminder(
   const body = `${todo.dueLabel} · 负责人：${todo.assigneeName}（${todo.remindOffset}）`;
 
   if (Platform.OS === 'web') {
-    emitInAppReminder(todo, body);
+    emitInAppReminder(todo, body, userId);
     return {
       scheduled: true,
       mode: 'in_app_fallback',
@@ -130,7 +150,7 @@ export async function scheduleTodoReminder(
 
   const status = await requestNotificationPermission();
   if (status !== 'granted') {
-    emitInAppReminder(todo, body);
+    emitInAppReminder(todo, body, userId);
     return {
       scheduled: true,
       mode: 'in_app_fallback',
@@ -139,20 +159,19 @@ export async function scheduleTodoReminder(
   }
 
   try {
-    await cancelTodoReminder(todo.id);
+    await cancelMatching(userId, todo.activityId, todo.id);
     const seconds = computeTriggerSeconds(todo);
     const notificationId = await Notifications.scheduleNotificationAsync({
       content: {
         title: `合意成行 · ${todo.title}`,
         body,
-        data: { todoId: todo.id, activityId: todo.activityId },
+        data: { userId, todoId: todo.id, activityId: todo.activityId },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
         seconds,
       },
     });
-    scheduledIdByTodo.set(todo.id, notificationId);
     return {
       scheduled: true,
       mode: 'native',
@@ -160,7 +179,7 @@ export async function scheduleTodoReminder(
       message: '已设置本地推送提醒',
     };
   } catch {
-    emitInAppReminder(todo, body);
+    emitInAppReminder(todo, body, userId);
     return {
       scheduled: true,
       mode: 'in_app_fallback',
@@ -169,18 +188,27 @@ export async function scheduleTodoReminder(
   }
 }
 
-export async function cancelTodoReminder(todoId: string): Promise<void> {
-  const existingId = scheduledIdByTodo.get(todoId);
-  if (!existingId) {
-    return;
-  }
-  scheduledIdByTodo.delete(todoId);
-  if (Platform.OS === 'web') {
-    return;
-  }
+// The OS queue survives restarts. Never cancel another account's or unrelated tasks.
+async function cancelMatching(userId: string, activityId?: string, todoId?: string): Promise<boolean> {
+  if (Platform.OS === 'web') return true;
   try {
-    await Notifications.cancelScheduledNotificationAsync(existingId);
+    const requests = await Notifications.getAllScheduledNotificationsAsync();
+    const matches = requests.filter(({ content }) => {
+      const data = content.data;
+      return data?.userId === userId && typeof data.todoId === 'string' &&
+        typeof data.activityId === 'string' &&
+        (activityId === undefined || data.activityId === activityId) &&
+        (todoId === undefined || data.todoId === todoId);
+    });
+    const results = await Promise.allSettled(matches.map(({ identifier }) =>
+      Notifications.cancelScheduledNotificationAsync(identifier),
+    ));
+    return results.every((result) => result.status === 'fulfilled');
   } catch {
-    return;
+    return false;
   }
+}
+
+export function cancelTodoReminders(userId: string, activityId?: string, todoId?: string): Promise<boolean> {
+  return enqueue(() => cancelMatching(userId, activityId, todoId));
 }

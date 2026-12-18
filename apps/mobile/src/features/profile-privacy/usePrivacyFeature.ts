@@ -88,6 +88,13 @@ export function usePrivacyFeature(): PrivacyFeatureState {
           privacySettings: { [key]: value },
         });
         appStore.setUser(updated);
+        if (key === 'enableLocalNotifications' && !value) {
+          const cleared = await appStore.disableReminders(updated.id);
+          if (!cleared) {
+            setError('推送已关闭，部分系统提醒未能撤销，请重试');
+            return false;
+          }
+        }
         setFeedback('隐私与权限设置已更新');
         return true;
       } catch (err) {
@@ -144,8 +151,11 @@ export function usePrivacyFeature(): PrivacyFeatureState {
     setError(null);
     setFeedback(null);
     try {
+      const token = appStore.getState().token;
       await apiClient.deleteActivity(activityPendingDelete.id);
-      await appStore.refreshActivities(true);
+      if (token === appStore.getState().token) {
+        await appStore.handleActivityDeleted(activityPendingDelete.id);
+      }
       setFeedback(`已永久删除活动「${activityPendingDelete.title}」及全部关联记录`);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : '删除活动失败，请重试');

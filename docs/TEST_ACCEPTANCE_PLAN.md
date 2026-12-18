@@ -11,6 +11,7 @@
 | **静态类型检查** | 全工作区 | `npm run typecheck` | 严格 TypeScript 编译零报错、跨包共享类型契约一致 |
 | **领域单元测试** | `packages/domain` | `npm run test:domain` | 预算单源不变量、类 Git 版本内核、差异分级、互斥投票归约、硬约束校验器 |
 | **服务集成测试** | `apps/server` | `npm run test:server` | 认证鉴权、成员越权防护、SQLite 原子事务、AI 双模降级、WebSocket 广播与断线补拉 |
+| **移动端状态与提醒测试** | `apps/mobile` | `npm run test:mobile` | 乱序请求、房间切换与删除、提案去重、预算同步、模拟系统队列下的跨重启提醒撤销 |
 | **端到端交互验证** | `apps/mobile` + `apps/server` | 本地多端联调 + 真机测试 | 多账号真实协作全链路、原生权限降级、弱网提示与视觉布局无遮挡 |
 
 ---

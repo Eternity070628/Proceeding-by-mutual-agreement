@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
 import {
+  WS_CLOSE_ACTIVITY_DELETED,
   WS_CLOSE_ACTIVITY_FORBIDDEN,
   WS_CLOSE_AUTH_UNAUTHORIZED,
   WS_CLOSE_MISSING_ACTIVITY_ID,
@@ -96,8 +97,9 @@ export class RealtimeHub {
       } catch (error) {
         const code = error instanceof AppError ? error.code : 'AUTH_TOKEN_INVALID';
         const message = error instanceof Error ? error.message : '认证失败';
-        const closeCode =
-          error instanceof AppError && error.statusCode === 403
+        const closeCode = code === 'RESOURCE_NOT_FOUND'
+          ? WS_CLOSE_ACTIVITY_DELETED
+          : error instanceof AppError && error.statusCode === 403
             ? WS_CLOSE_ACTIVITY_FORBIDDEN
             : WS_CLOSE_AUTH_UNAUTHORIZED;
         this.sendFrame(socket, { type: 'error', code, message });
@@ -194,6 +196,16 @@ export class RealtimeHub {
     }
 
     return event;
+  }
+
+  public closeDeletedRoom(activityId: string): void {
+    const clients = this.rooms.get(activityId);
+    this.rooms.delete(activityId);
+    for (const { socket } of clients ?? []) {
+      if (socket.readyState === 1) {
+        socket.close(WS_CLOSE_ACTIVITY_DELETED, 'Activity deleted');
+      }
+    }
   }
 
   public getRoomSize(activityId: string): number {

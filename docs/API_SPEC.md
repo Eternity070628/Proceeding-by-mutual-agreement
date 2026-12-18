@@ -320,11 +320,12 @@ export interface VoteGroup {
 
 | 事件类型 | 触发来源 | 客户端同步行为 |
 | :--- | :--- | :--- |
+| `activity.deleted` | 发起人删除活动，事务提交后广播空载荷，随后以 `4404` 关闭房间 | 停止重连，清理活动状态与本地提醒，刷新活动列表 |
 | `group.message.created` | 群消息发送 | 追加消息气泡并更新群聊未读角标 |
 | `group.member.joined` | 好友受邀 / 邀请码入群 | 刷新成员头像栏与协商成员列表 |
 | `group.intake.updated` | 成员提交群问答单题 | 更新对应题目下的成员已填标签 |
 | `consensus.conflicts.updated` | 群问答完成或重新比对 | 刷新群聊与协商页冲突分级卡片 |
 | `consensus.vote.changed` | 任意成员投票/改选/取消 | 原子替换对应 `VoteGroup` 状态与占比条 |
-| `consensus.proposal.updated` | 暂存提案表态或转正 | 刷新暂存区；若已转正联动更新版本链 |
+| `consensus.proposal.updated` | 创建、入群更新待决提案确认名单、表态或转正 | 刷新暂存区；若已转正联动更新版本链 |
 | `version.active.changed` | 提交新版 / 回滚 / 撤销 / 切分支 | 全局刷新首页、行程、预算仪表盘与版本图 |
 | `todo.list.synced` | 待办新增 / 完成 / 延后 / 删除 | 全局刷新顶栏铃铛红点、首页待办预览与清单页 |

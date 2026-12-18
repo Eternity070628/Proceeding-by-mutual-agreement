@@ -6,6 +6,7 @@
   "scripts": {
     "start": "expo start",
     "web": "expo start --web",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -25,7 +26,9 @@
     "react-native-web": "~0.19.13"
   },
   "devDependencies": {
+    "@types/node": "^22.15.0",
     "@types/react": "~18.3.12",
+    "tsx": "^4.19.3",
     "typescript": "~5.8.3"
   }
 }

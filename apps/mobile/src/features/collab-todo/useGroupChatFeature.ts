@@ -72,7 +72,9 @@ export function useGroupChatFeature(): GroupChatFeatureState {
       setSendingMessage(true);
       setError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         const { message } = await apiClient.sendGroupMessage(activityId, trimmed);
+        if (!current()) return false;
         const existing = appStore.getState().group?.messages ?? [];
         if (!existing.some((m) => m.id === message.id)) {
           appStore.applyGroupPatch({ messages: [...existing, message] });
@@ -96,7 +98,9 @@ export function useGroupChatFeature(): GroupChatFeatureState {
       }
       setIntakeError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         const { groupIntake } = await apiClient.startGroupIntake(activityId, customQuestions);
+        if (!current()) return false;
         appStore.applyGroupPatch({ groupIntake });
         return true;
       } catch (err) {
@@ -132,11 +136,13 @@ export function useGroupChatFeature(): GroupChatFeatureState {
       setSubmittingQuestionKey(questionKey);
       setIntakeError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         const res = await apiClient.answerGroupIntake(activityId, {
           questionKey,
           selectedOptions,
           customText,
         });
+        if (!current()) return false;
         appStore.applyGroupPatch({
           groupIntake: res.groupIntake,
           ...(res.conflicts ? { conflicts: res.conflicts } : {}),

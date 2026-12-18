@@ -6,6 +6,7 @@ import {
   type ConsensusOverview,
   type FriendsOverview,
   type GroupOverview,
+  type PendingProposal,
   type TodoItem,
   type TodoSummary,
   type UserProfile,
@@ -80,6 +81,43 @@ export function normalizeVoteGroupForViewer(
   };
 }
 
+export function clearActiveActivity(state: AppStoreState): AppStoreState {
+  return {
+    ...state,
+    activeActivityId: null,
+    overview: null,
+    group: null,
+    consensus: null,
+    todos: [],
+    todoSummary: EMPTY_TODO_SUMMARY,
+    unreadGroupCount: 0,
+    unreadAgreeCount: 0,
+    bellBadgeCount: 0,
+  };
+}
+
+export function removeActivity(state: AppStoreState, id: string): AppStoreState {
+  return {
+    ...(state.activeActivityId === id ? clearActiveActivity(state) : state),
+    activities: state.activities.filter((item) => item.activity.id !== id),
+    inAppReminders: state.inAppReminders.filter((item) => item.activityId !== id),
+  };
+}
+
+export function mergeProposal(
+  list: PendingProposal[],
+  incoming: PendingProposal,
+  source: 'created' | 'response' | 'event',
+): PendingProposal[] {
+  const current = list.find((p) => p.id === incoming.id);
+  if (!current) return [incoming, ...list];
+  // Creation can arrive after the WS update, even in the same millisecond.
+  if (source === 'created' || (source === 'response' && current.updatedAt >= incoming.updatedAt)) {
+    return list;
+  }
+  return list.map((p) => p.id === incoming.id ? incoming : p);
+}
+
 /**
  * Pure reducer applying authoritative WebSocket events to the client global state.
  */
@@ -95,6 +133,9 @@ export function applyRealtimeEventToState(
   const isSelfActor = viewerId !== null && event.actorId === viewerId;
 
   switch (event.type) {
+    case 'activity.deleted':
+      return removeActivity(state, event.activityId);
+
     case 'group.message.created': {
       const msg = event.payload.message;
       const existing = state.group?.messages ?? [];
@@ -188,12 +229,8 @@ export function applyRealtimeEventToState(
 
     case 'consensus.proposal.updated': {
       const updated = event.payload.proposal;
-      const upsertProposal = (list: ConsensusOverview['pendingProposals']) => {
-        const exists = list.some((p) => p.id === updated.id);
-        return exists ? list.map((p) => (p.id === updated.id ? updated : p)) : [updated, ...list];
-      };
       const nextProposals = state.consensus
-        ? upsertProposal(state.consensus.pendingProposals)
+        ? mergeProposal(state.consensus.pendingProposals, updated, 'event')
         : [];
 
       return {
@@ -227,6 +264,7 @@ export function applyRealtimeEventToState(
                 ...item.activity,
                 activeBranch,
                 activeCommitId: activeCommit.id,
+                budgetCap: activeCommit.snapshot.budgetCap,
                 latestMainCommitId,
                 eventSeq: event.seq,
               },
@@ -248,6 +286,7 @@ export function applyRealtimeEventToState(
                 ...state.overview.activity,
                 activeBranch,
                 activeCommitId: activeCommit.id,
+                budgetCap: activeCommit.snapshot.budgetCap,
                 latestMainCommitId,
                 eventSeq: event.seq,
               },

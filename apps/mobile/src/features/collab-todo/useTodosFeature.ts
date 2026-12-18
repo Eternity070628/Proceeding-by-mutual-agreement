@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import type { TodoItem, TodoSummary } from '@agree-then-go/domain';
 import { apiClient, ApiClientError, appStore, useAppStore } from '../../services';
 import {
-  cancelTodoReminder,
+  cancelTodoReminders,
   scheduleTodoReminder,
   type ScheduleReminderResult,
 } from '../../system/notifications';
@@ -43,9 +43,7 @@ export function useTodosFeature(): TodosFeatureState {
   const todos = useAppStore((s) => s.todos);
   const summary = useAppStore((s) => s.todoSummary);
   const bellBadgeCount = useAppStore((s) => s.bellBadgeCount);
-  const notificationsEnabled = useAppStore(
-    (s) => s.user?.privacySettings.enableLocalNotifications ?? true,
-  );
+  const userId = useAppStore((s) => s.user?.id);
 
   const [submitting, setSubmitting] = useState(false);
   const [mutatingTodoId, setMutatingTodoId] = useState<string | null>(null);
@@ -54,21 +52,20 @@ export function useTodosFeature(): TodosFeatureState {
   const [lastReminderFeedback, setLastReminderFeedback] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!activityId) {
+    if (!activityId || !userId) {
       return;
     }
     setError(null);
     try {
-      const res = await apiClient.getTodos(activityId);
-      appStore.applyTodosSnapshot(res.todos, res.summary);
+      await appStore.refreshTodos(activityId);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : '加载待办清单失败，请重试');
     }
-  }, [activityId]);
+  }, [activityId, userId]);
 
   const createTodo = useCallback(
     async (input: CreateTodoFormInput): Promise<ScheduleReminderResult | null> => {
-      if (!activityId) {
+      if (!activityId || !userId) {
         setError('请先选择一个活动');
         return null;
       }
@@ -83,14 +80,18 @@ export function useTodosFeature(): TodosFeatureState {
       setTitleError(null);
       setError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         const res = await apiClient.createTodo(activityId, {
           ...input,
           title: trimmedTitle,
         });
-        const listRes = await apiClient.getTodos(activityId);
-        appStore.applyTodosSnapshot(listRes.todos, listRes.summary);
+        if (!current()) return null;
+        await appStore.refreshTodos(activityId);
+        if (!current()) return null;
 
-        const reminder = await scheduleTodoReminder(res.todo, notificationsEnabled);
+        const reminder = await scheduleTodoReminder(
+          res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
+        );
         setLastReminderFeedback(reminder.message);
         return reminder;
       } catch (err) {
@@ -104,26 +105,29 @@ export function useTodosFeature(): TodosFeatureState {
         setSubmitting(false);
       }
     },
-    [activityId, notificationsEnabled],
+    [activityId, userId],
   );
 
   const toggleTodoDone = useCallback(
     async (todo: TodoItem): Promise<boolean> => {
-      if (!activityId) {
+      if (!activityId || !userId) {
         return false;
       }
       setMutatingTodoId(todo.id);
       setError(null);
       try {
         const nextDone = !todo.done;
+        const current = appStore.activityGuard(activityId);
         const res = await apiClient.updateTodo(activityId, todo.id, { done: nextDone });
-        const listRes = await apiClient.getTodos(activityId);
-        appStore.applyTodosSnapshot(listRes.todos, listRes.summary);
+        if (nextDone) await cancelTodoReminders(userId, activityId, todo.id);
+        if (!current()) return false;
+        await appStore.refreshTodos(activityId);
+        if (!current()) return false;
 
-        if (nextDone) {
-          await cancelTodoReminder(todo.id);
-        } else {
-          const reminder = await scheduleTodoReminder(res.todo, notificationsEnabled);
+        if (!nextDone) {
+          const reminder = await scheduleTodoReminder(
+            res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
+          );
           setLastReminderFeedback(reminder.message);
         }
         return true;
@@ -134,22 +138,26 @@ export function useTodosFeature(): TodosFeatureState {
         setMutatingTodoId(null);
       }
     },
-    [activityId, notificationsEnabled],
+    [activityId, userId],
   );
 
   const snoozeTodo = useCallback(
     async (todo: TodoItem): Promise<boolean> => {
-      if (!activityId) {
+      if (!activityId || !userId) {
         return false;
       }
       setMutatingTodoId(todo.id);
       setError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         const res = await apiClient.updateTodo(activityId, todo.id, { snooze: true });
-        const listRes = await apiClient.getTodos(activityId);
-        appStore.applyTodosSnapshot(listRes.todos, listRes.summary);
+        if (!current()) return false;
+        await appStore.refreshTodos(activityId);
+        if (!current()) return false;
 
-        const reminder = await scheduleTodoReminder(res.todo, notificationsEnabled);
+        const reminder = await scheduleTodoReminder(
+          res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
+        );
         setLastReminderFeedback(`已延后提醒：${reminder.message}`);
         return true;
       } catch (err) {
@@ -159,12 +167,12 @@ export function useTodosFeature(): TodosFeatureState {
         setMutatingTodoId(null);
       }
     },
-    [activityId, notificationsEnabled],
+    [activityId, userId],
   );
 
   const updateTodoDetails = useCallback(
     async (todoId: string, patch: Partial<CreateTodoFormInput>): Promise<boolean> => {
-      if (!activityId) {
+      if (!activityId || !userId) {
         return false;
       }
       if (patch.title !== undefined && patch.title.trim().length === 0) {
@@ -176,9 +184,11 @@ export function useTodosFeature(): TodosFeatureState {
       setTitleError(null);
       setError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         await apiClient.updateTodo(activityId, todoId, patch);
-        const listRes = await apiClient.getTodos(activityId);
-        appStore.applyTodosSnapshot(listRes.todos, listRes.summary);
+        if (!current()) return false;
+        await appStore.refreshTodos(activityId);
+        if (!current()) return false;
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '修改待办失败');
@@ -187,21 +197,23 @@ export function useTodosFeature(): TodosFeatureState {
         setMutatingTodoId(null);
       }
     },
-    [activityId],
+    [activityId, userId],
   );
 
   const deleteTodo = useCallback(
     async (todoId: string): Promise<boolean> => {
-      if (!activityId) {
+      if (!activityId || !userId) {
         return false;
       }
       setMutatingTodoId(todoId);
       setError(null);
       try {
+        const current = appStore.activityGuard(activityId);
         await apiClient.deleteTodo(activityId, todoId);
-        await cancelTodoReminder(todoId);
-        const listRes = await apiClient.getTodos(activityId);
-        appStore.applyTodosSnapshot(listRes.todos, listRes.summary);
+        await cancelTodoReminders(userId, activityId, todoId);
+        if (!current()) return false;
+        await appStore.refreshTodos(activityId);
+        if (!current()) return false;
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '删除待办失败');
@@ -210,7 +222,7 @@ export function useTodosFeature(): TodosFeatureState {
         setMutatingTodoId(null);
       }
     },
-    [activityId],
+    [activityId, userId],
   );
 
   const previewTodos = todos.filter((t) => !t.done).slice(0, 3);

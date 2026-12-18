@@ -1,0 +1,96 @@
+import Module from 'node:module';
+import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
+import type {
+  ActivityListItem, ActivityOverview, PendingProposal, TodoItem, UserProfile,
+} from '@agree-then-go/domain';
+
+function stub(name: string, exports: object) {
+  const path = require.resolve(name);
+  const mod = new Module(path);
+  mod.exports = exports;
+  mod.loaded = true;
+  require.cache[path] = mod;
+}
+
+export class TestSocket {
+  static latest: TestSocket;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: (event: { code: number }) => void;
+  closed = false;
+  constructor(public url: string) {
+    TestSocket.latest = this;
+  }
+  close() { this.closed = true; }
+  event(seq: number, type: string, payload: object, activityId = 'B') {
+    const event = { seq, type, activityId, actorId: 'peer', payload };
+    this.onmessage?.({ data: JSON.stringify({ type: 'event', event }) });
+  }
+}
+
+type NativeRequest = { identifier: string; content: { data: Record<string, string> } };
+export const scheduled = new Map<string, NativeRequest>();
+let serial = 0;
+
+stub('expo-constants', {});
+stub('react-native', { Platform: { OS: 'android' } });
+stub('expo-secure-store', { setItemAsync: async () => {}, deleteItemAsync: async () => {} });
+stub('expo-notifications', {
+  SchedulableTriggerInputTypes: { TIME_INTERVAL: 'timeInterval' },
+  getPermissionsAsync: async () => ({ granted: true }),
+  getAllScheduledNotificationsAsync: async () => [...scheduled.values()],
+  cancelScheduledNotificationAsync: async (id: string) => scheduled.delete(id),
+  scheduleNotificationAsync: async ({ content }: NativeRequest) => {
+    const identifier = String(++serial);
+    scheduled.set(identifier, { identifier, content });
+    return identifier;
+  },
+});
+Object.assign(globalThis, { WebSocket: TestSocket });
+
+export const user = { id: 'alice', privacySettings: { enableLocalNotifications: true } } as UserProfile;
+const createdAt = '2026-01-01T00:00:00.000Z';
+export const proposal: PendingProposal = {
+  id: 'proposal', activityId: 'B', status: 'pending', approverIds: [], updatedAt: createdAt,
+  title: '提案', summary: '调整预算', proposedPatch: { budgetCap: 300 }, rejectedIds: [],
+  requiredMemberIds: [user.id, 'peer'], mergedCommitId: null, createdBy: user.id, createdAt,
+};
+
+export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {
+  const snapshot = createInitialPlanSnapshot({ title: id, dateLabel: '周末', memberCount: 2, budgetCap });
+  const activeCommit = createPlanCommit({
+    id: 'commit-' + id, snapshot, versionLabel: 'v1', branchName: 'main', parentId: null,
+    authorId: user.id, authorName: '甲', createdAt, message: '创建', previousSnapshot: null,
+    provenance: { source: 'user', updatedAt: createdAt },
+  });
+  return {
+    activity: {
+      id, eventSeq, budgetCap, title: id, dateLabel: '周末', category: 'outing', city: '杭州',
+      inviteCode: 'code', ownerId: user.id, activeBranch: 'main', activeCommitId: activeCommit.id,
+      latestMainCommitId: activeCommit.id, createdAt,
+    },
+    activeCommit, eventSeq, members: [], weather: null, budgetSummary: deriveBudgetSummary(snapshot),
+    todoSummary: { pendingCount: 1, soonCount: 0, doneCount: 0, nextReminder: null },
+    negotiationSummary: {
+      hardConflictCount: 0, compatibleDiffCount: 0, missingInfoCount: 0,
+      openVoteGroupCount: 0, pendingProposalCount: 0,
+    },
+  };
+}
+
+export function listItem(id: string): ActivityListItem {
+  const { activity, activeCommit, budgetSummary } = overview(id, 3);
+  return {
+    activity, budgetSummary, memberCount: 2, confirmedCount: 1, pendingTodoCount: 1,
+    activeVersionLabel: activeCommit.versionLabel, activeShortHash: activeCommit.shortHash,
+  };
+}
+
+export function todo(activityId: string): TodoItem {
+  return { id: 'todo-' + activityId, activityId, title: '待办', remindOffset: '15分钟' } as TodoItem;
+}
+
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}

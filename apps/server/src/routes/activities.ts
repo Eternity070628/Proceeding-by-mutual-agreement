@@ -19,6 +19,8 @@ import {
   incrementActivityEventSeq,
   listActivityMembers,
   mapRowToActivity,
+  mapRowToPendingProposal,
+  type PendingProposalRow,
   mapRowToPlanCommit,
   mapRowToTodoItem,
   type ActivityRow,
@@ -56,6 +58,38 @@ function allocateUniqueInviteCode(ctx: ServerContext): string {
     }
   }
   return `ATG-${generateId('inv').slice(-6).toUpperCase()}`;
+}
+
+function addActivityMember(ctx: ServerContext, activityId: string, userId: string, actorId: string) {
+  const now = new Date().toISOString();
+  const result = runInTransaction(ctx.db, () => {
+    ctx.db.prepare(
+      `INSERT INTO activity_members (activity_id, user_id, role, confirmed, constraints_json, joined_at)
+       VALUES (?, ?, 'member', 0, NULL, ?)`,
+    ).run(activityId, userId, now);
+
+    const members = listActivityMembers(ctx.db, activityId);
+    const member = members.find((m) => m.userId === userId)!;
+    const seq = incrementActivityEventSeq(ctx.db, activityId);
+    const proposals = queryAll<PendingProposalRow>(
+      ctx.db,
+      `UPDATE pending_proposals SET required_member_ids_json = ?, updated_at = ?
+       WHERE activity_id = ? AND status = 'pending' RETURNING *`,
+      JSON.stringify(members.map((m) => m.userId)),
+      now,
+      activityId,
+    ).map((row) => ({
+      proposal: mapRowToPendingProposal(row),
+      seq: incrementActivityEventSeq(ctx.db, activityId),
+    }));
+    return { member, seq, proposals };
+  });
+
+  ctx.hub.broadcast(activityId, result.seq, 'group.member.joined', actorId, { member: result.member });
+  for (const { seq, proposal } of result.proposals) {
+    ctx.hub.broadcast(activityId, seq, 'consensus.proposal.updated', actorId, { proposal });
+  }
+  return result.member;
 }
 
 export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext): void {
@@ -98,7 +132,7 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
         .get(activity.id) as { cnt?: number };
 
       return {
-        activity,
+        activity: { ...activity, budgetCap: snapshot.budgetCap },
         memberCount: members.length,
         confirmedCount: members.filter((m) => m.confirmed).length,
         budgetSummary,
@@ -245,7 +279,7 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
     const negotiationSummary = computeNegotiationSummary(ctx.db, activity.id);
 
     const overview: ActivityOverview = {
-      activity,
+      activity: { ...activity, budgetCap: activeCommit.snapshot.budgetCap },
       activeCommit,
       budgetSummary,
       members,
@@ -267,6 +301,8 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
       ctx.db.prepare('DELETE FROM activities WHERE id = ?').run(activity.id);
     });
 
+    ctx.hub.broadcast(activity.id, activity.eventSeq + 1, 'activity.deleted', authUser.id, {});
+    ctx.hub.closeDeletedRoom(activity.id);
     return sendOk(reply, { deletedId: activity.id });
   });
 
@@ -299,22 +335,7 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
       return sendOk(reply, { member });
     }
 
-    const nowIso = new Date().toISOString();
-    const { member, seq } = runInTransaction(ctx.db, () => {
-      ctx.db
-        .prepare(
-          `INSERT INTO activity_members (activity_id, user_id, role, confirmed, constraints_json, joined_at)
-           VALUES (?, ?, 'member', 0, NULL, ?)`,
-        )
-        .run(activity.id, body.friendUserId, nowIso);
-
-      const nextSeq = incrementActivityEventSeq(ctx.db, activity.id);
-      const members = listActivityMembers(ctx.db, activity.id);
-      const added = members.find((m) => m.userId === body.friendUserId)!;
-      return { member: added, seq: nextSeq };
-    });
-
-    ctx.hub.broadcast(activity.id, seq, 'group.member.joined', authUser.id, { member });
+    const member = addActivityMember(ctx, activity.id, body.friendUserId, authUser.id);
     return sendOk(reply, { member }, undefined, 201);
   });
 
@@ -347,32 +368,8 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
       return sendOk(reply, { activity: mapRowToActivity(activityRow), member });
     }
 
-    const nowIso = new Date().toISOString();
-    const { activity, member, seq } = runInTransaction(ctx.db, () => {
-      ctx.db
-        .prepare(
-          `INSERT INTO activity_members (activity_id, user_id, role, confirmed, constraints_json, joined_at)
-           VALUES (?, ?, 'member', 0, NULL, ?)`,
-        )
-        .run(activityRow.id, authUser.id, nowIso);
-
-      const nextSeq = incrementActivityEventSeq(ctx.db, activityRow.id);
-      const refreshedRow = queryOne<ActivityRow>(
-        ctx.db,
-        'SELECT * FROM activities WHERE id = ?',
-        activityRow.id,
-      )!;
-      const members = listActivityMembers(ctx.db, activityRow.id);
-      const joinedMember = members.find((m) => m.userId === authUser.id)!;
-
-      return {
-        activity: mapRowToActivity(refreshedRow),
-        member: joinedMember,
-        seq: nextSeq,
-      };
-    });
-
-    ctx.hub.broadcast(activity.id, seq, 'group.member.joined', authUser.id, { member });
+    const member = addActivityMember(ctx, activityRow.id, authUser.id, authUser.id);
+    const { activity } = requireActivityMember(ctx.db, activityRow.id, authUser.id);
     return sendOk(reply, { activity, member }, undefined, 201);
   });
 }

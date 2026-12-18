@@ -62,7 +62,7 @@ function buildContingencyStatus(
     .prepare(
       `SELECT id FROM plan_commits
        WHERE activity_id = ? AND branch_name = 'plan-b'
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     )
     .get(activityId) as { id: string } | undefined;
 
@@ -258,7 +258,10 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
 
       const currentProposal = mapRowToPendingProposal(row);
       const { proposal: updatedProposal, readyToMerge } = applyProposalResponse(
-        currentProposal,
+        {
+          ...currentProposal,
+          requiredMemberIds: listActivityMembers(ctx.db, activity.id).map((m) => m.userId),
+        },
         authUser.id,
         body.decision,
         nowIso,
@@ -268,10 +271,11 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         ctx.db
           .prepare(
             `UPDATE pending_proposals
-             SET approver_ids_json = ?, rejected_ids_json = ?, status = ?, updated_at = ?
+             SET required_member_ids_json = ?, approver_ids_json = ?, rejected_ids_json = ?, status = ?, updated_at = ?
              WHERE id = ?`,
           )
           .run(
+            JSON.stringify(updatedProposal.requiredMemberIds),
             JSON.stringify(updatedProposal.approverIds),
             JSON.stringify(updatedProposal.rejectedIds),
             updatedProposal.status,
@@ -370,11 +374,12 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       ctx.db
         .prepare(
           `UPDATE pending_proposals
-           SET approver_ids_json = ?, rejected_ids_json = ?, status = 'merged',
+           SET required_member_ids_json = ?, approver_ids_json = ?, rejected_ids_json = ?, status = 'merged',
                merged_commit_id = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
+          JSON.stringify(mergedProposal.requiredMemberIds),
           JSON.stringify(mergedProposal.approverIds),
           JSON.stringify(mergedProposal.rejectedIds),
           mergedCommit.id,
@@ -433,7 +438,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
           .prepare(
             `SELECT * FROM plan_commits
              WHERE activity_id = ? AND branch_name = 'plan-b'
-             ORDER BY created_at DESC LIMIT 1`,
+             ORDER BY created_at DESC, rowid DESC LIMIT 1`,
           )
           .get(activity.id) as PlanCommitRow | undefined;
 
@@ -502,8 +507,8 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         }
 
         ctx.db
-          .prepare("UPDATE activities SET active_branch = 'plan-b', active_commit_id = ? WHERE id = ?")
-          .run(targetCommit.id, activity.id);
+          .prepare("UPDATE activities SET active_branch = 'plan-b', active_commit_id = ?, budget_cap = ? WHERE id = ?")
+          .run(targetCommit.id, targetCommit.snapshot.budgetCap, activity.id);
 
         const seq = incrementActivityEventSeq(ctx.db, activity.id);
         return {
@@ -524,7 +529,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
             .prepare(
               `SELECT * FROM plan_commits
                WHERE activity_id = ? AND branch_name = 'main'
-               ORDER BY created_at DESC LIMIT 1`,
+               ORDER BY created_at DESC, rowid DESC LIMIT 1`,
             )
             .get(activity.id) as PlanCommitRow | undefined);
 
@@ -535,9 +540,9 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       const mainCommit = mapRowToPlanCommit(mainRow);
       ctx.db
         .prepare(
-          "UPDATE activities SET active_branch = 'main', active_commit_id = ?, latest_main_commit_id = ? WHERE id = ?",
+          "UPDATE activities SET active_branch = 'main', active_commit_id = ?, latest_main_commit_id = ?, budget_cap = ? WHERE id = ?",
         )
-        .run(mainCommit.id, mainCommit.id, activity.id);
+        .run(mainCommit.id, mainCommit.id, mainCommit.snapshot.budgetCap, activity.id);
 
       const seq = incrementActivityEventSeq(ctx.db, activity.id);
       return {

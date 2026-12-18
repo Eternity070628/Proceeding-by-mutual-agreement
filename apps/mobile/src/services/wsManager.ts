@@ -1,4 +1,5 @@
 import {
+  WS_CLOSE_ACTIVITY_DELETED,
   WS_CLOSE_ACTIVITY_FORBIDDEN,
   WS_CLOSE_AUTH_UNAUTHORIZED,
   type AnyRealtimeEvent,
@@ -12,6 +13,7 @@ export type WsConnectionState = 'disconnected' | 'connecting' | 'connected' | 'r
 export interface RealtimeRoomCallbacks {
   onStateChange?: (state: WsConnectionState) => void;
   onEvent?: (event: AnyRealtimeEvent) => void;
+  onActivityDeleted?: (activityId: string) => void;
   onResyncRequired?: (activityId: string, currentSeq: number) => void;
 }
 
@@ -76,6 +78,9 @@ export class RealtimeRoomManager {
 
   public disconnect(): void {
     this.manualDisconnect = true;
+    this.token = null;
+    this.activityId = null;
+    this.lastSeq = 0;
     this.clearReconnectTimer();
     if (this.socket) {
       try {
@@ -103,17 +108,23 @@ export class RealtimeRoomManager {
     this.socket = ws;
 
     ws.onopen = () => {
+      if (this.socket !== ws) return;
       this.retryAttempt = 0;
       this.setState('connected');
     };
 
     ws.onmessage = (msgEvent) => {
-      this.handleRawMessage(msgEvent.data);
+      if (this.socket === ws) this.handleRawMessage(msgEvent.data);
     };
 
     ws.onclose = (closeEvent) => {
-      if (this.socket === ws) {
-        this.socket = null;
+      if (this.socket !== ws) return;
+      this.socket = null;
+      if (closeEvent.code === WS_CLOSE_ACTIVITY_DELETED && this.activityId) {
+        const id = this.activityId;
+        this.disconnect();
+        this.callbacks.onActivityDeleted?.(id);
+        return;
       }
       const isAuthRejected =
         closeEvent.code === WS_CLOSE_AUTH_UNAUTHORIZED ||
@@ -145,6 +156,8 @@ export class RealtimeRoomManager {
       return;
     }
 
+    if ('activityId' in frame && frame.activityId !== this.activityId) return;
+
     if (frame.type === 'connected') {
       if (frame.needsResync && this.activityId) {
         this.callbacks.onResyncRequired?.(this.activityId, frame.currentSeq);
@@ -161,13 +174,17 @@ export class RealtimeRoomManager {
 
     if (frame.type === 'event') {
       const { event } = frame;
-      if (event.seq <= this.lastSeq) {
+      if (event.activityId !== this.activityId || event.seq <= this.lastSeq) {
         return;
       }
       const hadGap = this.lastSeq > 0 && event.seq > this.lastSeq + 1;
       this.lastSeq = event.seq;
       this.callbacks.onEvent?.(event);
 
+      if (event.type === 'activity.deleted') {
+        this.disconnect();
+        return;
+      }
       if (hadGap) {
         this.callbacks.onResyncRequired?.(event.activityId, event.seq);
       }
