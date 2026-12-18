@@ -15,8 +15,10 @@ export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerC
   const portRaw = Number(process.env.PORT ?? '4000');
   const port = Number.isFinite(portRaw) && portRaw >= 0 ? portRaw : 4000;
   const host = process.env.HOST?.trim() || '0.0.0.0';
-  const jwtSecret =
-    process.env.JWT_SECRET?.trim() || 'agree-then-go-dev-secret-change-in-production';
+  const jwtSecret = (overrides.jwtSecret ?? process.env.JWT_SECRET)?.trim();
+  if (!jwtSecret || jwtSecret === 'agree-then-go-dev-secret-change-in-production') {
+    throw new Error('请在 apps/server/.env 中配置独立的随机 JWT_SECRET，参见 README.md');
+  }
   const dbPath = process.env.DB_PATH?.trim() || './data/agree-then-go.db';
 
   const hasLlmKey = Boolean(process.env.DEEPSEEK_API_KEY?.trim() || process.env.LLM_API_KEY?.trim());
@@ -26,12 +28,12 @@ export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerC
   return {
     port,
     host,
-    jwtSecret,
     dbPath,
     llmMode: hasLlmKey ? 'external' : 'rule-engine',
     searchEnabled,
     amapEnabled,
     wsHeartbeatMs: 25_000,
     ...overrides,
+    jwtSecret,
   };
 }

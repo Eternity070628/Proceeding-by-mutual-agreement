@@ -29,7 +29,11 @@ Proceeding-by-mutual-agreement/
 npm install
 
 # 准备服务端配置（所有外部 API Key 均为可选，未配置时自动启用本地规则兜底）
-cp .env.example apps/server/.env
+# 首次初始化时生成独立的 JWT 签名密钥，已有配置时不会覆盖
+node -e "const fs=require('node:fs');fs.writeFileSync('apps/server/.env',fs.readFileSync('.env.example','utf8').replace(/^JWT_SECRET=.*$/m,'JWT_SECRET='+require('node:crypto').randomBytes(32).toString('hex')),{flag:'wx'})"
+
+# 已有 .env 若仍使用旧示例值或空值，请用密码管理器生成 32 字节随机密钥替换 JWT_SECRET
+# 服务端拒绝缺失或旧示例密钥。更换密钥后，已有会话需要重新登录，请勿提交 .env
 
 # 运行静态类型检查与全量自动化测试
 npm run typecheck

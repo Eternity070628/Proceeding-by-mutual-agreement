@@ -21,6 +21,7 @@ export type RouteRegistrar = (app: FastifyInstance, ctx: ServerContext) => void;
 export interface BuildServerOptions {
   config?: Partial<ServerConfig>;
   logger?: boolean;
+  logStream?: { write(message: string): void };
   extraRoutes?: RouteRegistrar[];
 }
 
@@ -38,7 +39,18 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Bui
   const ctx: ServerContext = { config, db, hub };
 
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: options.logger
+      ? {
+          stream: options.logStream,
+          serializers: {
+            req: (req) => ({
+              method: req.method,
+              url: req.url.split('?')[0],
+              remoteAddress: req.ip,
+            }),
+          },
+        }
+      : false,
   });
 
   await app.register(fastifyCors, {
