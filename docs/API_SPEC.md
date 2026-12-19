@@ -57,7 +57,7 @@
 | `RESOURCE_NOT_FOUND` | 404 | 活动、邀请码、提交记录、提案或待办不存在 |
 | `AUTH_ACCOUNT_CONFLICT` | 409 | 该手机号或邮箱已注册 |
 | `FRIEND_REQUEST_CONFLICT` | 409 | 对方已是好友或存在待处理申请 |
-| `PROPOSAL_UNCONFIRMED` | 409 | 提案尚未满足全员确认条件，无法转正为正式提交 |
+| `PROPOSAL_UNCONFIRMED` | 409 | 提案未满足全员确认条件，或目标分支、基准版本与当前方案不匹配 |
 | `PLAN_VALIDATION_FAILED` | 422 | 规划结果未通过时间/预算/地点硬约束校验 |
 
 ---
@@ -262,20 +262,22 @@ export interface VoteGroup {
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /activities/:id/group` | — | `{ members, messages, groupIntake, conflicts }` | 拉取群成员、聊天消息、群内协同问答进度与已生成的冲突卡片 |
+| `GET /activities/:id/group` | — | `{ eventSeq, members, messages, groupIntake, conflicts }` | 拉取群成员、聊天消息、群内协同问答进度与已生成的冲突卡片 |
 | `POST /activities/:id/group/messages` | `{ content }` | `{ message }` | 发送群消息并广播 `group.message.created` |
-| `POST /activities/:id/group/intake/start` | `{ questions? }` | `{ groupIntake }` | 在群内发起多人结构化协同问答（可自定义或按活动品类生成题目） |
-| `POST /activities/:id/group/intake/answer` | `{ questionKey, selectedOptions, customText? }` | `{ groupIntake, conflicts? }` | 提交本人作答并锁定回显；全员完成后自动运行冲突分级并广播 `consensus.conflicts.updated` |
+| `POST /activities/:id/group/intake/start` | `{ questions? }` | `{ eventSeq, groupIntake }` | 发起新一轮群问答。进行中加入的成员纳入本轮必答名单 |
+| `POST /activities/:id/group/intake/answer` | `{ questionKey, selectedOptions, customText? }` | `{ eventSeq, groupIntake, conflicts? }` | 全员完成后广播冲突分级。已结束的问答拒绝追加答案（409），保留原有投票 |
 
 ### 6. 冲突分级、互斥投票与应急切换
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /activities/:id/consensus` | — | `{ members, conflicts, voteGroups, pendingProposals, contingencyStatus }` | 拉取协商页全量视图 |
-| `POST /activities/:id/consensus/vote` | `{ voteGroupId, optionId }` | `{ voteGroup }` | 单事务原子执行投票 / 改选回退 / 再次点击取消，广播 `consensus.vote.changed` |
-| `POST /activities/:id/consensus/proposals` | `{ title, summary, snapshotPatch }` | `{ proposal }` | 创建待全员确认的折中方案暂存项 |
-| `POST /activities/:id/consensus/proposals/:pid/respond` | `{ decision: 'approve' \| 'reject' }` | `{ proposal, mergedCommit?, budgetSummary? }` | 成员对暂存项表态；全员同意自动在事务内生成新版本 Commit 并广播 |
+| `GET /activities/:id/consensus` | — | `{ eventSeq, members, conflicts, voteGroups, pendingProposals, contingencyStatus }` | 拉取协商页全量视图 |
+| `POST /activities/:id/consensus/vote` | `{ voteGroupId, optionId }` | `{ voteGroup, eventSeq }` | 单事务原子执行投票 / 改选回退 / 再次点击取消，广播 `consensus.vote.changed` |
+| `POST /activities/:id/consensus/proposals` | `{ title, summary, snapshotPatch, baseCommitId? }` | `{ proposal, eventSeq }` | 记录当前方案的 `targetBranch` 与 `baseCommitId`。客户端传入的基准版本已过期时返回 409 |
+| `POST /activities/:id/consensus/proposals/:pid/respond` | `{ decision: 'approve' \| 'reject' }` | `{ proposal, eventSeq, mergedCommit?, budgetSummary? }` | 成员对暂存项表态；全员同意自动在事务内生成新版本 Commit 并广播 |
 | `POST /activities/:id/consensus/contingency` | `{ enable: boolean }` | `{ activeBranch, activeCommit, budgetSummary }` | 采纳或驳回雨备/应急分支，采纳即切换至 `plan-b` |
+
+批准提案时服务端在事务内核对目标分支及基准版本。分支不符时需切回原分支。基准已变化或旧数据缺少基准信息时需重新发起提案。上述情形均返回 409，保留待决记录和已有表态，成员仍可驳回该提案。
 
 ### 7. 气象与类 Git 版本控制
 
@@ -292,7 +294,7 @@ export interface VoteGroup {
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /activities/:id/todos` | — | `{ todos, summary: { pendingCount, soonCount, doneCount, nextReminder } }` | 获取执行清单与顶部提醒摘要 |
+| `GET /activities/:id/todos` | — | `{ eventSeq, todos, summary: { pendingCount, soonCount, doneCount, nextReminder } }` | 在同一事务中读取活动序号、执行清单与顶部提醒摘要 |
 | `POST /activities/:id/todos` | `{ title, detail?, dueLabel, dueAtIso?, remindOffset, assigneeName }` | `{ todo, summary }` | 新增待办（空标题拦截 `400 TODO_EMPTY_TITLE`）并广播 `todo.list.synced` |
 | `PATCH /activities/:id/todos/:todoId` | `{ done?, snooze?, title?, dueLabel?, remindOffset?, assigneeName? }` | `{ todo, summary }` | 勾选完成/恢复、延后提醒或修改属性并同步全局计数 |
 | `DELETE /activities/:id/todos/:todoId` | — | `{ deletedId, summary }` | 删除待办并广播最新计数 |
@@ -303,7 +305,10 @@ export interface VoteGroup {
 ## 四、WebSocket 实时同步协议
 
 - **连接保活**：服务端每 `25s` 发送心跳转发帧，客户端断线按指数退避重连（`1s → 2s → 4s → 最大 15s`）。
-- **防乱序与断线补拉**：每条广播事件携带房间内严格递增的 `seq`；客户端重连时附带 `sinceSeq`，若落后于服务端最新 `eventSeq`，直接拉取一次 `/activities/:id/overview` 快速收敛状态。
+- **防乱序与断线补拉**：重连使用的 `sinceSeq` 只包含已连续同步的事件。出现缺口时补拉快照，按序重放晚于快照的事件，不重复计入未读数。补拉失败或快照过旧时按 1、2、4、8、15 秒退避重试，直至成功、断开或切换房间。
+- **问答排序**：发起与作答响应的 `eventSeq` 对应 `group.intake.updated` 的序号。客户端按序合并问答状态，单项响应不推进房间游标。全员完成后，冲突和投票组使用下一条独立事件同步。
+- **待办清单排序**：客户端按待办快照的 `eventSeq` 和 `todo.list.synced` 的 `seq` 合并清单与摘要。单独刷新待办不推进房间游标。全量补拉时，清单至少要覆盖活动概览的序号，才能提交该概览并继续重放事件。
+- **协商响应排序**：协商全量视图的 `eventSeq` 表示快照覆盖的活动序号。投票、创建提案、表态响应中的 `eventSeq` 与对应投票或提案广播的 `seq` 一致。提案转正使用提案事件的序号，后续版本变更有独立序号。客户端按投票组或提案 ID 比较版本，单项 HTTP 响应不推进整个房间的同步序号。
 
 ### 广播消息格式
 ```json
@@ -320,11 +325,12 @@ export interface VoteGroup {
 
 | 事件类型 | 触发来源 | 客户端同步行为 |
 | :--- | :--- | :--- |
+| `activity.deleted` | 发起人删除活动，事务提交后广播空载荷，随后以 `4404` 关闭房间 | 停止重连，清理活动状态与本地提醒，刷新活动列表 |
 | `group.message.created` | 群消息发送 | 追加消息气泡并更新群聊未读角标 |
 | `group.member.joined` | 好友受邀 / 邀请码入群 | 刷新成员头像栏与协商成员列表 |
-| `group.intake.updated` | 成员提交群问答单题 | 更新对应题目下的成员已填标签 |
+| `group.intake.updated` | 发起问答、进行中有成员加入或提交单题 | 更新必答名单及作答进度 |
 | `consensus.conflicts.updated` | 群问答完成或重新比对 | 刷新群聊与协商页冲突分级卡片 |
 | `consensus.vote.changed` | 任意成员投票/改选/取消 | 原子替换对应 `VoteGroup` 状态与占比条 |
-| `consensus.proposal.updated` | 暂存提案表态或转正 | 刷新暂存区；若已转正联动更新版本链 |
+| `consensus.proposal.updated` | 创建、入群更新待决提案确认名单、表态或转正 | 刷新暂存区；若已转正联动更新版本链 |
 | `version.active.changed` | 提交新版 / 回滚 / 撤销 / 切分支 | 全局刷新首页、行程、预算仪表盘与版本图 |
 | `todo.list.synced` | 待办新增 / 完成 / 延后 / 删除 | 全局刷新顶栏铃铛红点、首页待办预览与清单页 |

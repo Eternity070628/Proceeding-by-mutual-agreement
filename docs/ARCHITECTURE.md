@@ -231,7 +231,7 @@ flowchart LR
 ### 1. 不可变版本模型
 - **提交（Commit）**：每次方案初始化、协商提案转正或 AI 局部重排，均通过 `commitPlanVersion` 生成一条不可变记录，包含 6 位确定性短哈希（`shortHash`）、父提交指针（`parentId`）、所属分支（`branchName`）、提交人、变更摘要、自动计算的字段级 Diff（`add` / `del` / `same`）以及完整 `PlanSnapshot`。
 - **双分支隔离**：主干 `main` 承载常规方案，应急分支 `plan-b` 从指定主干节点分叉，两条分支拥有独立演进历史；用户可随时在两分支间切换，互不覆盖。
-- **暂存区（Staging）**：协商中尚未达成约定确认人数的修改停留在 `pending_proposals`；只有达到确认阈值后，服务端才在事务内将其转化为正式 Commit 并推进分支指针。
+- **暂存区（Staging）**：`pending_proposals` 记录创建时的 `target_branch` 和 `base_commit_id`。服务端在事务内核对当前分支和版本，全员同意后才生成正式提交。旧数据库启动时补充两列，旧记录保留空值，不能据当前分支推断其原始基准。
 - **非破坏性回滚**：回滚历史版本不删除任何后续提交，仅更新 `active_commit_id`；只要 `active_branch === 'main'` 且 `active_commit_id !== latest_main_commit_id`，界面即提供「撤销回滚 / 恢复最新」入口。
 
 ### 2. 预算单一事实源（Budget SSOT）

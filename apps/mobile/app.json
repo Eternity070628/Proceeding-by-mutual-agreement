@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "合意成行",
+    "slug": "agree-then-go",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "agreethengo",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.agreethengo.app"
+    },
+    "android": {
+      "package": "com.agreethengo.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-notifications",
+      "expo-secure-store"
+    ]
+  }
+}
