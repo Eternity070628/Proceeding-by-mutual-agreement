@@ -84,6 +84,10 @@ export function usePrivacyFeature(): PrivacyFeatureState {
           : undefined;
         const result = await appStore.updatePrivacySetting(key, value, askPermission);
         if (result === 'superseded') return false;
+        if (result === 'conflict') {
+          setError('此开关已在其他会话中关闭，已同步最新设置。如需开启，请再次确认。');
+          return false;
+        }
         if (result === 'cleanupFailed') {
           setError('推送已关闭，部分系统提醒未能撤销，请重试');
           return false;

@@ -3,13 +3,14 @@ import { z } from 'zod';
 import {
   DEFAULT_PRIVACY_SETTINGS,
   type ActivityRecap,
+  type PrivacySettings,
   type UserPreferenceTag,
 } from '@agree-then-go/domain';
 import type { ServerContext } from '../context';
 import { requireAuth } from '../auth/guards';
 import { signJwt } from '../auth/jwt';
 import { hashPassword, verifyPassword } from '../auth/password';
-import { queryOne } from '../db/database';
+import { queryOne, runInTransaction } from '../db/database';
 import {
   generateId,
   mapRowToUserProfile,
@@ -42,7 +43,9 @@ const patchMeBodySchema = z.object({
   bio: z.string().trim().max(160).optional(),
   schedule: z.array(scheduleBusySlotSchema).optional(),
   preferences: z.array(userPreferenceTagSchema).optional(),
-  privacySettings: privacySettingsSchema.partial().optional(),
+  privacySettings: privacySettingsSchema.partial().strict().refine(
+    (settings) => Object.keys(settings).length > 0, '请指定要修改的隐私开关',
+  ).optional(),
   privacyRevision: z.number().int().nonnegative().safe().optional(),
 });
 
@@ -160,46 +163,46 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext): vo
   app.patch('/api/v1/auth/me', async (request, reply) => {
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const body = patchMeBodySchema.parse(request.body);
-    const currentRow = queryOne<UserRow>(ctx.db, 'SELECT * FROM users WHERE id = ?', authUser.id)!;
-    const current = mapRowToUserProfile(currentRow);
-
-    const nextNickname = body.nickname ?? current.nickname;
-    const nextBio = body.bio ?? current.bio;
-    const nextSchedule = body.schedule ?? current.schedule;
-    const nextPreferences = body.preferences ?? current.preferences;
-    const nextPrivacy = body.privacySettings
-      ? JSON.stringify({ ...current.privacySettings, ...body.privacySettings })
-      : null;
-    const expectedRevision = body.privacySettings ? body.privacyRevision ?? null : null;
-
-    // Check and advance the revision in the same statement. Profile edits never rewrite privacy.
-    const result = ctx.db
-      .prepare(
-        `UPDATE users
-         SET nickname = ?, bio = ?, schedule_json = ?, preferences_json = ?,
-             privacy_settings_json = COALESCE(?, privacy_settings_json),
-             privacy_revision = privacy_revision + ?
-         WHERE id = ? AND (? IS NULL OR privacy_revision = ?)`,
-      )
-      .run(
-        nextNickname,
-        nextBio,
-        JSON.stringify(nextSchedule),
-        JSON.stringify(nextPreferences),
-        nextPrivacy,
-        body.privacySettings ? 1 : 0,
-        authUser.id,
-        expectedRevision,
-        expectedRevision,
-      );
-    if (result.changes === 0) {
-      throw new AppError(409, 'VALIDATION_ERROR', '隐私设置已更新，请刷新后重试', {
+    if (body.privacySettings && body.privacyRevision === undefined) {
+      throw new AppError(400, 'VALIDATION_ERROR', '缺少隐私设置版本，请更新客户端后重试', {
         field: 'privacyRevision',
       });
     }
-
-    const updatedRow = queryOne<UserRow>(ctx.db, 'SELECT * FROM users WHERE id = ?', authUser.id)!;
-    return sendOk(reply, { user: mapRowToUserProfile(updatedRow) });
+    const user = runInTransaction(ctx.db, () => {
+      const read = () => mapRowToUserProfile(
+        queryOne<UserRow>(ctx.db, 'SELECT * FROM users WHERE id = ?', authUser.id)!,
+      );
+      const current = read();
+      const revisions = { ...current.privacyRevisions };
+      const next = current.privacyRevision + (body.privacySettings ? 1 : 0);
+      if (body.privacySettings && body.privacyRevision !== undefined) {
+        for (const key of Object.keys(body.privacySettings) as (keyof PrivacySettings)[]) {
+          // A write to another key cannot invalidate this choice. Repeated opt-outs still advance it.
+          if (body.privacyRevision < revisions[key] || body.privacyRevision > current.privacyRevision) {
+            throw new AppError(409, 'VALIDATION_ERROR', '该隐私开关已更新，请查看最新设置后重新选择', {
+              field: 'privacySettings.' + key,
+            });
+          }
+          revisions[key] = next;
+        }
+      }
+      ctx.db.prepare(
+        `UPDATE users SET nickname = ?, bio = ?, schedule_json = ?, preferences_json = ?,
+           privacy_settings_json = COALESCE(?, privacy_settings_json),
+           privacy_revisions_json = COALESCE(?, privacy_revisions_json), privacy_revision = ?
+         WHERE id = ?`,
+      ).run(
+        body.nickname ?? current.nickname,
+        body.bio ?? current.bio,
+        JSON.stringify(body.schedule ?? current.schedule),
+        JSON.stringify(body.preferences ?? current.preferences),
+        body.privacySettings ? JSON.stringify({ ...current.privacySettings, ...body.privacySettings }) : null,
+        body.privacySettings ? JSON.stringify(revisions) : null,
+        next, authUser.id,
+      );
+      return read();
+    });
+    return sendOk(reply, { user });
   });
 
   app.post('/api/v1/auth/me/recaps', async (request, reply) => {

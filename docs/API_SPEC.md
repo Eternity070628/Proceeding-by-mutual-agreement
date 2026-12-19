@@ -223,15 +223,16 @@ export interface VoteGroup {
 | `GET /health` | — | `{ status, llmMode, searchEnabled, serverTime }` | 探活并返回当前后端外部能力启用态（不泄露任何 Key） |
 | `POST /auth/register` | `{ account, password, nickname }` | `{ token, user }` | 支持手机号或邮箱注册，自动初始化隐私配置 |
 | `POST /auth/login` | `{ account, password }` | `{ token, user }` | 口令校验通过后签发 JWT |
-| `GET /auth/me` | — | `{ user }` | 返回资料、个人日程、偏好标签、复盘记录、隐私开关与 `user.privacyRevision` |
+| `GET /auth/me` | — | `{ user }` | 返回个人资料、隐私开关、账号隐私版本 `privacyRevision` 和各开关的最近写入版本 `privacyRevisions` |
 | `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings?, privacyRevision? }` | `{ user }` | 更新资料或权限。客户端仅对本次修改的隐私开关应用返回值，资料与复盘响应保留当前隐私设置及版本 |
 | `POST /auth/me/recaps` | `{ activityTitle, dateLabel, rating, budgetPerPerson, takeaway, extractPreference? }` | `{ user }` | 记录活动复盘；勾选后自动将经验提炼至个人偏好库 |
 
 **隐私开关的并发更新**
 
-- 注册、登录和读取个人资料时，`user.privacyRevision` 返回当前账号的隐私版本，初始为 0。移动端修改开关时随 `privacySettings` 提交该版本。服务端在同一条 SQL 中校验版本并递增，即使本次提交的值与原值相同。仅修改资料不改变版本。
-- 版本过期返回 `409 VALIDATION_ERROR`，错误字段为 `privacyRevision`，本次修改全部不生效。客户端重新读取个人资料，仅重试当前会话中该开关的最后一次操作，最多重试 3 次。已成功关闭的提醒在更新的开启操作成功之前保持关闭。
-- 为兼容旧客户端，未带版本的隐私写入仍会生效并递增版本，无法判断其先后顺序。建议先升级服务端，再升级移动端。
+- 注册、登录和读取个人资料时，`user.privacyRevision` 返回账号隐私版本，`user.privacyRevisions[key]` 表示该开关最近一次写入时的账号版本。新账号初始值为 0，旧账号首次升级时沿用已有的账号隐私版本。
+- 只要提交 `privacySettings` 就必须携带 `privacyRevision`，缺少版本返回 400。单个开关使用操作前观察到的该开关版本。批量更新使用读取所有目标开关时的同一快照版本。仅修改个人资料无需携带版本。
+- 服务端在同一事务中校验每个目标开关。请求版本低于任一目标开关的最近写入版本，或高于账号版本时，整次请求返回 `409 VALIDATION_ERROR`，错误字段指向冲突开关，如 `privacySettings.enableLocalNotifications`。写入成功后账号版本递增，只有本次修改的开关获得新版本，重复提交相同值也生效。
+- 冲突时重新读取当前值。开启请求不自动重发，若另一会话已关闭，则同步关闭状态并提示用户重新确认。仅当前会话最新的关闭请求可在仍处于开启状态时重试，最多 3 次。部署时先升级服务端，再升级客户端。
 
 **会话恢复**
 

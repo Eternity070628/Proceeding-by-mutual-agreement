@@ -124,6 +124,7 @@ export interface UserRow {
   bio: string;
   privacy_settings_json: string;
   privacy_revision: number;
+  privacy_revisions_json: string;
   schedule_json: string;
   preferences_json: string;
   recaps_json: string;
@@ -140,6 +141,11 @@ export function mapRowToPublicUser(row: Pick<UserRow, 'id' | 'nickname' | 'avata
 }
 
 export function mapRowToUserProfile(row: UserRow): UserProfile {
+  // Older rows only know the account revision. Never infer that a setting was untouched.
+  const revisions = parseJsonWithSchema(row.privacy_revisions_json, z.record(z.number().int().nonnegative()), {});
+  const privacyRevisions = Object.fromEntries(
+    Object.keys(DEFAULT_PRIVACY_SETTINGS).map((key) => [key, revisions[key] ?? row.privacy_revision]),
+  ) as UserProfile['privacyRevisions'];
   return {
     id: row.id,
     phone: row.phone,
@@ -148,6 +154,7 @@ export function mapRowToUserProfile(row: UserRow): UserProfile {
     avatarColor: row.avatar_color,
     bio: row.bio,
     privacyRevision: row.privacy_revision,
+    privacyRevisions,
     privacySettings: parseJsonWithSchema(
       row.privacy_settings_json,
       privacySettingsSchema,

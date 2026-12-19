@@ -46,6 +46,8 @@ export interface UserProfile extends PublicUserSummary {
   privacySettings: PrivacySettings;
   /** Advances on each accepted privacy write, including a repeated choice. */
   privacyRevision: number;
+  /** Account revision at which each setting was last written, including repeated choices. */
+  privacyRevisions: Record<keyof PrivacySettings, number>;
   schedule: ScheduleBusySlot[];
   preferences: UserPreferenceTag[];
   recaps: ActivityRecap[];

@@ -138,11 +138,14 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       const saved = JSON.stringify({ enableLocalNotifications: false });
       db.prepare('INSERT INTO users VALUES (?, ?)').run('existing', saved);
       initializeSchema(db);
-      const read = db.prepare('SELECT privacy_revision, privacy_settings_json FROM users');
+      const read = db.prepare('SELECT privacy_revision, privacy_settings_json, privacy_revisions_json FROM users');
       assert.equal(read.get()?.privacy_revision, 0);
-      db.exec('UPDATE users SET privacy_revision = 3');
+      assert.equal(read.get()?.privacy_revisions_json, '{}');
+      const revisions = JSON.stringify({ enableLocalNotifications: 2, shareScheduleWithGroup: 3 });
+      db.prepare('UPDATE users SET privacy_revision = 3, privacy_revisions_json = ?').run(revisions);
       initializeSchema(db);
       assert.equal(read.get()?.privacy_revision, 3);
+      assert.equal(read.get()?.privacy_revisions_json, revisions);
       assert.equal(read.get()?.privacy_settings_json, saved);
     } finally {
       db.close();
@@ -160,8 +163,11 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       harness.requestJson('PATCH', '/api/v1/auth/me', {
         token, body: { privacySettings: { enableLocalNotifications }, privacyRevision },
       });
-    assert.equal((await save(false)).status, 200);
+    const initial = await read();
+    assert.equal((await save(false, initial.privacyRevision)).status, 200);
     const before = await read();
+    assert.equal((await save(true)).status, 400);
+    assert.equal((await read()).privacyRevision, before.privacyRevision);
     const profile = await harness.requestJson('PATCH', '/api/v1/auth/me', {
       token, body: { bio: '资料更新' },
     });
@@ -171,11 +177,37 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     const late = await save(true, before.privacyRevision);
     assert.equal(late.status, 409);
     assert.ok(!late.payload.ok);
-    assert.equal(late.payload.error.field, 'privacyRevision');
+    assert.equal(late.payload.error.field, 'privacySettings.enableLocalNotifications');
     const after = await read();
     assert.equal(after.privacySettings.enableLocalNotifications, false);
     assert.equal(after.privacyRevision, before.privacyRevision + 1);
     assert.equal((await save(true, after.privacyRevision)).status, 200);
+  });
+
+  it('checks field revisions independently and rejects mixed stale writes atomically', async () => {
+    const token = outsider.token;
+    const read = async () => {
+      const response = await harness.requestJson<{ user: UserProfile }>('GET', '/api/v1/auth/me', { token });
+      assert.ok(response.payload.ok);
+      return response.payload.data.user;
+    };
+    const save = (privacyRevision: number, privacySettings: Partial<UserProfile['privacySettings']>) =>
+      harness.requestJson('PATCH', '/api/v1/auth/me', { token, body: { privacySettings, privacyRevision } });
+    const base = (await read()).privacyRevision;
+    assert.equal((await save(base, { enableLocalNotifications: false })).status, 200);
+    assert.equal((await save(base, { shareScheduleWithGroup: false })).status, 200);
+    const both = await read();
+    assert.equal(both.privacyRevisions.enableLocalNotifications, base + 1);
+    assert.equal(both.privacyRevisions.shareScheduleWithGroup, base + 2);
+    assert.equal(both.privacySettings.enableLocalNotifications, false);
+    assert.equal(both.privacySettings.shareScheduleWithGroup, false);
+    assert.equal((await save(base, {
+      enableLocalNotifications: true, enableSystemCalendarSync: !both.privacySettings.enableSystemCalendarSync,
+    })).status, 409);
+    assert.equal((await save(base + 3, { enableLocalNotifications: true })).status, 409);
+    assert.deepEqual(await read(), both);
+    assert.equal((await save(base + 1, { enableLocalNotifications: true })).status, 200);
+    assert.equal((await read()).privacySettings.enableLocalNotifications, true);
   });
 
   it('3. completes friend search, request flow, activity creation, direct invite, invite-link join, and 403 isolation', async () => {

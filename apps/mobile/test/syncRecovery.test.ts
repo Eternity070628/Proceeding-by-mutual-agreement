@@ -281,11 +281,14 @@ function mockDelayedPrivacyResponse() {
   mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
     assert.ok(input.privacyRevision !== undefined);
     revisions.push(input.privacyRevision);
-    if (input.privacyRevision !== remote.privacyRevision) {
-      throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacyRevision' });
+    const [key] = Object.keys(input.privacySettings!) as (keyof typeof user.privacySettings)[];
+    assert.ok(key);
+    if (input.privacyRevision < remote.privacyRevisions[key]) {
+      throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacySettings.' + key });
     }
     const saved = {
       ...remote, privacyRevision: remote.privacyRevision + 1,
+      privacyRevisions: { ...remote.privacyRevisions, [key]: remote.privacyRevision + 1 },
       privacySettings: { ...remote.privacySettings, ...input.privacySettings },
     };
     remote = saved;
@@ -313,13 +316,83 @@ it('retries only the latest privacy choice when the first write committed but it
 });
 
 it('merges separate privacy keys without rolling back the revision on a late response', async () => {
-  const { first: late, remote } = mockDelayedPrivacyResponse();
+  const { first: late, revisions, remote } = mockDelayedPrivacyResponse();
   const first = appStore.updatePrivacySetting('shareScheduleWithGroup', false);
   assert.equal(await appStore.updatePrivacySetting('enableLocalNotifications', false), 'updated');
   late.resolve();
   assert.equal(await first, 'updated');
+  assert.deepEqual(revisions, [0, 0]);
   assert.equal(appStore.getState().user?.privacyRevision, 2);
+  assert.deepEqual(appStore.getState().user?.privacyRevisions, remote().privacyRevisions);
   assert.deepEqual(appStore.getState().user?.privacySettings, remote().privacySettings);
+});
+
+it('does not replay an old enable after a second session confirms notifications off', async () => {
+  const key = 'enableLocalNotifications';
+  const off = {
+    ...user, privacyRevision: 2,
+    privacyRevisions: { ...user.privacyRevisions, [key]: 2 },
+    privacySettings: { ...user.privacySettings, [key]: false },
+  };
+  const initial = { ...off, privacyRevision: 1, privacyRevisions: { ...off.privacyRevisions, [key]: 1 } };
+  await appStore.setAuthenticatedSession('session', initial);
+  const release = deferred<void>();
+  const attempts: number[] = [];
+  let remote = initial;
+  mock.method(apiClient, 'getMe', async () => ({ user: remote }));
+  mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
+    attempts.push(input.privacyRevision!);
+    await release.promise;
+    if (input.privacyRevision !== remote.privacyRevisions[key]) {
+      throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacySettings.' + key });
+    }
+    remote = {
+      ...remote, privacyRevision: 3, privacyRevisions: { ...remote.privacyRevisions, [key]: 3 },
+      privacySettings: { ...remote.privacySettings, [key]: true },
+    };
+    return { user: remote };
+  });
+  const earlier = appStore.updatePrivacySetting(key, true);
+  remote = off;
+  release.resolve();
+  const result = await earlier;
+  assert.deepEqual(attempts, [1]);
+  assert.equal(result, 'conflict');
+  assert.equal(appStore.getState().user?.privacySettings[key], false);
+  assert.equal(appStore.getState().user?.privacyRevisions[key], 2);
+  mock.method(tokenStorage, 'getToken', async () => 'session');
+  await appStore.bootstrapSession();
+  assert.equal(appStore.getState().user?.privacySettings[key], false);
+  assert.equal(await appStore.updatePrivacySetting(key, true), 'updated');
+  assert.deepEqual(attempts, [1, 2]);
+});
+
+it('keeps the original opt-in version through a permission prompt and another setting update', async () => {
+  const key = 'enableLocalNotifications';
+  const remote = {
+    ...user, privacyRevision: 2,
+    privacySettings: { ...user.privacySettings, [key]: false, shareScheduleWithGroup: false },
+    privacyRevisions: { ...user.privacyRevisions, [key]: 1, shareScheduleWithGroup: 2 },
+  };
+  const permission = deferred<void>();
+  const attempts: number[] = [];
+  mock.method(apiClient, 'getMe', async () => ({ user: remote }));
+  mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
+    if (input.privacySettings?.[key]) {
+      attempts.push(input.privacyRevision);
+      throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacySettings.' + key });
+    }
+    return { user: remote };
+  });
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  const pending = appStore.updatePrivacySetting(key, true, () => permission.promise);
+  await appStore.updatePrivacySetting('shareScheduleWithGroup', false);
+  permission.resolve();
+  assert.equal(await pending, 'conflict');
+  assert.deepEqual(attempts, [0]);
+  assert.deepEqual(appStore.getState().user?.privacyRevisions, remote.privacyRevisions);
+  assert.equal(appStore.getState().user?.privacySettings[key], false);
+  assert.equal(scheduled.size, 0);
 });
 
 it('never retries a privacy conflict across sessions, even for the same account', async () => {

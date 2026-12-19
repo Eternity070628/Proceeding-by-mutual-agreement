@@ -203,16 +203,19 @@ class AppStore {
     const current = this.state.user;
     if (current?.id === user.id) {
       this.setState({
-        user: { ...user, privacySettings: current.privacySettings, privacyRevision: current.privacyRevision },
+        user: {
+          ...user,
+          privacySettings: current.privacySettings,
+          privacyRevision: current.privacyRevision,
+          privacyRevisions: current.privacyRevisions,
+        },
       });
     }
   }
 
   private async savePrivacySetting(
-    key: keyof PrivacySettings, value: boolean, current: () => boolean,
+    key: keyof PrivacySettings, value: boolean, revision: number, current: () => boolean,
   ): Promise<UserProfile | null> {
-    let revision = this.state.user?.privacyRevision ?? 0;
-    // Independent keys share a server revision. Rebase only the latest intent for this key.
     for (let attempt = 0; current(); attempt++) {
       try {
         const { user } = await apiClient.updateMe({
@@ -222,10 +225,13 @@ class AppStore {
       } catch (error) {
         if (!current()) return null;
         if (!(error instanceof ApiClientError) || error.status !== 409 ||
-            error.field !== 'privacyRevision' || attempt >= 3) throw error;
+            (error.field !== 'privacySettings.' + key && error.field !== 'privacyRevision')) throw error;
         const { user } = await apiClient.getMe();
-        if (user.id !== this.state.user?.id) return null;
-        revision = user.privacyRevision;
+        if (!current() || user.id !== this.state.user?.id) return null;
+        // Never replay a stale opt-in against a newer choice from another session.
+        if (value || !user.privacySettings[key]) return user;
+        if (attempt >= 3) throw error;
+        revision = user.privacyRevisions?.[key] ?? user.privacyRevision;
       }
     }
     return null;
@@ -235,9 +241,11 @@ class AppStore {
     key: keyof PrivacySettings,
     value: boolean,
     beforeWrite?: () => Promise<void>,
-  ): Promise<'updated' | 'superseded' | 'cleanupFailed'> {
-    const userId = this.state.user?.id;
-    if (!userId) return 'superseded';
+  ): Promise<'updated' | 'superseded' | 'cleanupFailed' | 'conflict'> {
+    const initial = this.state.user;
+    if (!initial) return 'superseded';
+    const userId = initial.id;
+    const revision = initial.privacyRevisions?.[key] ?? initial.privacyRevision;
     const order = this.privacyWrites.get(key) ?? { requested: 0, applied: 0 };
     this.privacyWrites.set(key, order);
     const write = ++order.requested;
@@ -245,7 +253,7 @@ class AppStore {
     const latest = () => sameSession() && order.requested === write;
     // A permission prompt can outlive both the toggle and the login session.
     if (beforeWrite) await beforeWrite();
-    const user = await this.savePrivacySetting(key, value, latest);
+    const user = await this.savePrivacySetting(key, value, revision, latest);
     const current = this.state.user;
     if (!user || !sameSession() || write <= order.applied || user.id !== userId || current?.id !== userId) {
       return 'superseded';
@@ -255,13 +263,18 @@ class AppStore {
     order.applied = write;
     const privacySettings = { ...current.privacySettings, [key]: user.privacySettings[key] };
     const privacyRevision = Math.max(current.privacyRevision ?? 0, user.privacyRevision ?? 0);
-    this.setState({ user: { ...current, privacySettings, privacyRevision } });
+    const privacyRevisions = {
+      ...current.privacyRevisions,
+      [key]: user.privacyRevisions?.[key] ?? user.privacyRevision,
+    };
+    this.setState({ user: { ...current, privacySettings, privacyRevision, privacyRevisions } });
     if (key === 'enableLocalNotifications' && !privacySettings.enableLocalNotifications) {
       const cleared = await this.disableReminders(userId);
       if (!latest()) return 'superseded';
       if (!cleared) return 'cleanupFailed';
     }
-    return latest() ? 'updated' : 'superseded';
+    if (!latest()) return 'superseded';
+    return privacySettings[key] === value ? 'updated' : 'conflict';
   }
 
   public setFriends(friends: FriendsOverview): void {
