@@ -43,6 +43,7 @@ const patchMeBodySchema = z.object({
   schedule: z.array(scheduleBusySlotSchema).optional(),
   preferences: z.array(userPreferenceTagSchema).optional(),
   privacySettings: privacySettingsSchema.partial().optional(),
+  privacyRevision: z.number().int().nonnegative().safe().optional(),
 });
 
 const createRecapBodySchema = z.object({
@@ -167,23 +168,35 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext): vo
     const nextSchedule = body.schedule ?? current.schedule;
     const nextPreferences = body.preferences ?? current.preferences;
     const nextPrivacy = body.privacySettings
-      ? { ...current.privacySettings, ...body.privacySettings }
-      : current.privacySettings;
+      ? JSON.stringify({ ...current.privacySettings, ...body.privacySettings })
+      : null;
+    const expectedRevision = body.privacySettings ? body.privacyRevision ?? null : null;
 
-    ctx.db
+    // Check and advance the revision in the same statement. Profile edits never rewrite privacy.
+    const result = ctx.db
       .prepare(
         `UPDATE users
-         SET nickname = ?, bio = ?, schedule_json = ?, preferences_json = ?, privacy_settings_json = ?
-         WHERE id = ?`,
+         SET nickname = ?, bio = ?, schedule_json = ?, preferences_json = ?,
+             privacy_settings_json = COALESCE(?, privacy_settings_json),
+             privacy_revision = privacy_revision + ?
+         WHERE id = ? AND (? IS NULL OR privacy_revision = ?)`,
       )
       .run(
         nextNickname,
         nextBio,
         JSON.stringify(nextSchedule),
         JSON.stringify(nextPreferences),
-        JSON.stringify(nextPrivacy),
+        nextPrivacy,
+        body.privacySettings ? 1 : 0,
         authUser.id,
+        expectedRevision,
+        expectedRevision,
       );
+    if (result.changes === 0) {
+      throw new AppError(409, 'VALIDATION_ERROR', '隐私设置已更新，请刷新后重试', {
+        field: 'privacyRevision',
+      });
+    }
 
     const updatedRow = queryOne<UserRow>(ctx.db, 'SELECT * FROM users WHERE id = ?', authUser.id)!;
     return sendOk(reply, { user: mapRowToUserProfile(updatedRow) });

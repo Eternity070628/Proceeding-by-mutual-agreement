@@ -123,6 +123,7 @@ export interface UserRow {
   avatar_color: string;
   bio: string;
   privacy_settings_json: string;
+  privacy_revision: number;
   schedule_json: string;
   preferences_json: string;
   recaps_json: string;
@@ -146,6 +147,7 @@ export function mapRowToUserProfile(row: UserRow): UserProfile {
     nickname: row.nickname,
     avatarColor: row.avatar_color,
     bio: row.bio,
+    privacyRevision: row.privacy_revision,
     privacySettings: parseJsonWithSchema(
       row.privacy_settings_json,
       privacySettingsSchema,

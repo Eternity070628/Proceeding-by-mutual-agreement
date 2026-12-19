@@ -223,9 +223,19 @@ export interface VoteGroup {
 | `GET /health` | — | `{ status, llmMode, searchEnabled, serverTime }` | 探活并返回当前后端外部能力启用态（不泄露任何 Key） |
 | `POST /auth/register` | `{ account, password, nickname }` | `{ token, user }` | 支持手机号或邮箱注册，自动初始化隐私配置 |
 | `POST /auth/login` | `{ account, password }` | `{ token, user }` | 口令校验通过后签发 JWT |
-| `GET /auth/me` | — | `{ user }` | 返回资料、个人日程、偏好标签、复盘记录与隐私开关 |
-| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings? }` | `{ user }` | 更新资料或权限。客户端仅对本次修改的隐私开关应用返回值，资料与复盘响应保留当前隐私设置 |
+| `GET /auth/me` | — | `{ user }` | 返回资料、个人日程、偏好标签、复盘记录、隐私开关与 `user.privacyRevision` |
+| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings?, privacyRevision? }` | `{ user }` | 更新资料或权限。客户端仅对本次修改的隐私开关应用返回值，资料与复盘响应保留当前隐私设置及版本 |
 | `POST /auth/me/recaps` | `{ activityTitle, dateLabel, rating, budgetPerPerson, takeaway, extractPreference? }` | `{ user }` | 记录活动复盘；勾选后自动将经验提炼至个人偏好库 |
+
+**隐私开关的并发更新**
+
+- 注册、登录和读取个人资料时，`user.privacyRevision` 返回当前账号的隐私版本，初始为 0。移动端修改开关时随 `privacySettings` 提交该版本。服务端在同一条 SQL 中校验版本并递增，即使本次提交的值与原值相同。仅修改资料不改变版本。
+- 版本过期返回 `409 VALIDATION_ERROR`，错误字段为 `privacyRevision`，本次修改全部不生效。客户端重新读取个人资料，仅重试当前会话中该开关的最后一次操作，最多重试 3 次。已成功关闭的提醒在更新的开启操作成功之前保持关闭。
+- 为兼容旧客户端，未带版本的隐私写入仍会生效并递增版本，无法判断其先后顺序。建议先升级服务端，再升级移动端。
+
+**会话恢复**
+
+服务端确认凭证无效时清除凭证。验证请求超时时保留本地凭证供重试，验证通过前不开放用户数据。验证成功后，好友或活动读取失败只提示刷新，不触发退出登录和账号级提醒清理。
 
 ### 2. 好友关系与活动邀请
 
@@ -310,6 +320,7 @@ export interface VoteGroup {
 - **防乱序与断线补拉**：重连使用的 `sinceSeq` 只包含已连续同步的事件。出现缺口时补拉快照，按序重放晚于快照的事件，不重复计入未读数。补拉失败或快照过旧时按 1、2、4、8、15 秒退避重试，直至成功、断开或切换房间。
 - **问答排序**：发起与作答响应的 `eventSeq` 对应 `group.intake.updated` 的序号。客户端按序合并问答状态，单项响应不推进房间游标。全员完成后，冲突和投票组使用下一条独立事件同步。
 - **待办清单排序**：客户端按待办快照的 `eventSeq` 和 `todo.list.synced` 的 `seq` 合并清单与摘要。单独刷新待办不推进房间游标。全量补拉时，清单至少要覆盖活动概览的序号，才能提交该概览并继续重放事件。
+- **成员名单排序**。活动概览、群聊和协商快照中的最新成员名单与入群事件独立记录序号。活动列表早于该序号时，从已同步的名单计算总人数和已确认人数。成员进度不推进整个房间的连续事件游标。
 - **本地提醒核对**：登录恢复或刷新活动列表后，按当前账号核对系统提醒和应用内提醒。当前活动使用已同步的清单。其他活动若已移除或待办数为零，撤销对应提醒。仍有待办且本机存在提醒时，补读该活动的待办清单，仅保留未完成项。读取失败或序号落后时留待下次刷新核对。
 - **协商响应排序**：协商全量视图的 `eventSeq` 表示快照覆盖的活动序号。投票、创建提案、表态响应中的 `eventSeq` 与对应投票或提案广播的 `seq` 一致。提案转正使用提案事件的序号，后续版本变更有独立序号。客户端按投票组或提案 ID 比较版本，单项 HTTP 响应不推进整个房间的同步序号。
 

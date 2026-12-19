@@ -44,6 +44,8 @@ export interface UserProfile extends PublicUserSummary {
   phone: string | null;
   email: string | null;
   privacySettings: PrivacySettings;
+  /** Advances on each accepted privacy write, including a repeated choice. */
+  privacyRevision: number;
   schedule: ScheduleBusySlot[];
   preferences: UserPreferenceTag[];
   recaps: ActivityRecap[];

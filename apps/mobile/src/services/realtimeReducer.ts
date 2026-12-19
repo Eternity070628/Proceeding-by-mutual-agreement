@@ -28,6 +28,8 @@ export interface AppStoreState {
   activities: ActivityListItem[];
   activeActivityId: string | null;
   overview: ActivityOverview | null;
+  // Member reads and joins can lead the contiguous room cursor.
+  rosterSeq: number;
   group: GroupOverview | null;
   intakeSeq: number;
   consensus: ConsensusOverview | null;
@@ -60,6 +62,7 @@ export const INITIAL_APP_STORE_STATE: AppStoreState = {
   activities: [],
   activeActivityId: null,
   overview: null,
+  rosterSeq: 0,
   group: null,
   intakeSeq: 0,
   consensus: null,
@@ -98,6 +101,7 @@ export function clearActiveActivity(state: AppStoreState): AppStoreState {
     ...state,
     activeActivityId: null,
     overview: null,
+    rosterSeq: 0,
     group: null,
     intakeSeq: 0,
     consensus: null,
@@ -229,6 +233,7 @@ export function applyRealtimeEventToState(
 
       return {
         ...state,
+        rosterSeq: Math.max(state.rosterSeq, event.seq),
         activities: state.activities.map((item) => item.activity.id === event.activityId
           ? { ...item, ...memberCounts(members) } : item),
         overview: state.overview ? { ...state.overview, eventSeq: event.seq, members } : null,

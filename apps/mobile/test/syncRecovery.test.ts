@@ -6,7 +6,8 @@ import {
   chat, deferred, intake, listItem, member, overview, scheduled, TestSocket, todo, todoSnapshot, user,
 } from './fixtures/mobile';
 import { appStore } from '../src/services/appStore';
-import { apiClient } from '../src/services/apiClient';
+import { apiClient, ApiClientError } from '../src/services/apiClient';
+import { tokenStorage } from '../src/services/tokenStorage';
 import { useGroupChatFeature } from '../src/features/collab-todo/useGroupChatFeature';
 import { useTodosFeature } from '../src/features/collab-todo/useTodosFeature';
 import { usePrivacyFeature } from '../src/features/profile-privacy/usePrivacyFeature';
@@ -117,6 +118,102 @@ it('keeps the newer todo count when a delayed list arrives and its follow-up fai
   assert.equal(appStore.getState().bellBadgeCount, 2);
 });
 
+it('keeps the session and valid reminders when the active todo read times out during bootstrap', async () => {
+  await scheduleTodoReminder({ ...todo('B'), id: 'one' }, true, user.id);
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  const clear = mock.method(tokenStorage, 'clearToken', async () => {});
+  mock.method(tokenStorage, 'getToken', async () => 'session');
+  mock.method(apiClient, 'getMe', async () => ({ user }));
+  mock.method(apiClient, 'listActivities', async () => ({ activities: [listItem('B'), listItem('C')] }));
+  const pending = deferred<void>();
+  mock.method(apiClient, 'getTodos', async (id: string) => {
+    if (id === 'C') return todoSnapshot('C', 3, 'todo-C');
+    await pending.promise;
+    throw new ApiClientError('VALIDATION_ERROR', 'timeout', 0, { retryable: true });
+  });
+  const bootstrap = appStore.bootstrapSession();
+  await setImmediate();
+  pending.resolve();
+  await bootstrap;
+  assert.equal(clear.mock.callCount(), 0);
+  assert.equal(appStore.getState().authStatus, 'authenticated');
+  assert.equal(apiClient.getToken(), 'session');
+  assert.match(appStore.getState().lastError ?? '', /重试|刷新/);
+  assert.deepEqual([...scheduled.values()].map((r) => r.content.data.todoId), ['one', 'todo-C']);
+  mock.method(apiClient, 'getTodos', async (id: string) => todoSnapshot(id, 4, id === 'C' ? 'todo-C' : 'one'));
+  await appStore.refreshActivities();
+  assert.equal(appStore.getState().overview?.activity.id, 'B');
+  assert.equal(appStore.getState().lastError, null);
+  assert.equal(scheduled.size, 2);
+});
+
+it('allows a friend refresh to recover independently of a valid login and room', async () => {
+  mock.method(tokenStorage, 'getToken', async () => 'session');
+  mock.method(apiClient, 'getMe', async () => ({ user }));
+  mock.method(apiClient, 'getFriends', async () => { throw new Error('offline'); });
+  await appStore.bootstrapSession();
+  assert.equal(appStore.getState().authStatus, 'authenticated');
+  assert.equal(appStore.getState().overview?.activity.id, 'B');
+  assert.match(appStore.getState().lastError ?? '', /好友/);
+  mock.method(apiClient, 'getFriends', async () => ({}));
+  await appStore.refreshFriends();
+  assert.equal(appStore.getState().lastError, null);
+});
+
+it('retains the stored token on a profile timeout and clears it on confirmed rejection', async () => {
+  const clear = mock.method(tokenStorage, 'clearToken', async () => {});
+  mock.method(tokenStorage, 'getToken', async () => 'saved');
+  mock.method(apiClient, 'getMe', async () => { throw new Error('offline'); });
+  await appStore.bootstrapSession();
+  assert.equal(clear.mock.callCount(), 0);
+  assert.equal(appStore.getState().user, null);
+  assert.equal(apiClient.getToken(), null);
+  assert.match(appStore.getState().lastError ?? '', /重试/);
+  mock.method(apiClient, 'getMe', async () => ({ user }));
+  await appStore.bootstrapSession();
+  assert.equal(appStore.getState().authStatus, 'authenticated');
+  mock.method(apiClient, 'getMe', async () => {
+    throw new ApiClientError('AUTH_TOKEN_INVALID', 'expired', 401);
+  });
+  await appStore.bootstrapSession();
+  assert.equal(clear.mock.callCount(), 1);
+  assert.equal(appStore.getState().authStatus, 'unauthenticated');
+});
+
+it('does not replace a newer member count with a delayed list after a failed follow-up', async () => {
+  const list = deferred<{ activities: ReturnType<typeof listItem>[] }>();
+  mock.method(apiClient, 'listActivities', () => list.promise);
+  const delayed = appStore.refreshActivities();
+  const members = [...overview('B', 3).members, member('new', true)];
+  mock.method(apiClient, 'getGroup', async () => ({ ...chat(3), eventSeq: 4, members }));
+  await appStore.refreshActiveActivity();
+  mock.method(apiClient, 'getActivityOverview', async () => { throw new Error('timeout'); });
+  list.resolve({ activities: [listItem('B')] });
+  await assert.rejects(delayed, /timeout/);
+  const state = appStore.getState();
+  assert.equal(state.overview?.eventSeq, 3);
+  assert.equal(state.activities[0]?.memberCount, 3);
+  assert.equal(state.activities[0]?.confirmedCount, 2);
+  assert.deepEqual(state.overview?.members, members);
+  TestSocket.latest.event(4, 'group.member.joined', { member: members[2] });
+  message(5);
+  assert.equal(appStore.getState().overview?.eventSeq, 5);
+  assert.equal(appStore.getState().activities[0]?.memberCount, 3);
+});
+
+it('protects the roster observed after an event gap without skipping unseen events', async () => {
+  const list = deferred<{ activities: ReturnType<typeof listItem>[] }>();
+  mock.method(apiClient, 'listActivities', () => list.promise);
+  const delayed = appStore.refreshActivities();
+  mock.method(apiClient, 'getActivityOverview', async () => { throw new Error('offline'); });
+  TestSocket.latest.event(5, 'group.member.joined', { member: member('new', false) });
+  await setImmediate();
+  list.resolve({ activities: [listItem('B')] });
+  await assert.rejects(delayed, /offline/);
+  assert.equal(appStore.getState().overview?.eventSeq, 3);
+  assert.equal(appStore.getState().activities[0]?.memberCount, 3);
+});
+
 function renderHook<T>(hook: () => T): T {
   const { renderToStaticMarkup } = require('react-dom/server') as {
     renderToStaticMarkup(element: ReactElement): string;
@@ -173,6 +270,88 @@ it('keeps reminders disabled after delayed profile and unrelated privacy respons
   mock.method(apiClient, 'getTodos', async () => todoSnapshot('B', 4, 'todo-B'));
   const result = await renderHook(useTodosFeature).createTodo({ title: '事', dueLabel: '明天', assigneeName: '甲' });
   assert.equal(result?.mode, 'disabled');
+  assert.equal(scheduled.size, 0);
+});
+
+function mockDelayedPrivacyResponse() {
+  const first = deferred<void>();
+  const revisions: number[] = [];
+  let remote = user;
+  mock.method(apiClient, 'getMe', async () => ({ user: remote }));
+  mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
+    assert.ok(input.privacyRevision !== undefined);
+    revisions.push(input.privacyRevision);
+    if (input.privacyRevision !== remote.privacyRevision) {
+      throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacyRevision' });
+    }
+    const saved = {
+      ...remote, privacyRevision: remote.privacyRevision + 1,
+      privacySettings: { ...remote.privacySettings, ...input.privacySettings },
+    };
+    remote = saved;
+    if (revisions.length === 1) await first.promise;
+    return { user: saved };
+  });
+  return { first, revisions, remote: () => remote };
+}
+
+it('retries only the latest privacy choice when the first write committed but its response is late', async () => {
+  const { first, revisions, remote } = mockDelayedPrivacyResponse();
+  const actions = renderHook(usePrivacyFeature);
+  const enabling = actions.toggleSetting('enableLocalNotifications', true);
+  await setImmediate();
+  const disabled = await actions.toggleSetting('enableLocalNotifications', false);
+  first.resolve();
+  assert.equal(await enabling, false);
+  assert.ok(disabled);
+  assert.deepEqual(revisions, [0, 0, 1]);
+  assert.equal(appStore.getState().user?.privacyRevision, 2);
+  assert.equal(remote().privacySettings.enableLocalNotifications, false);
+  mock.method(tokenStorage, 'getToken', async () => 'session');
+  await appStore.bootstrapSession();
+  assert.equal(appStore.getState().user?.privacySettings.enableLocalNotifications, false);
+});
+
+it('merges separate privacy keys without rolling back the revision on a late response', async () => {
+  const { first: late, remote } = mockDelayedPrivacyResponse();
+  const first = appStore.updatePrivacySetting('shareScheduleWithGroup', false);
+  assert.equal(await appStore.updatePrivacySetting('enableLocalNotifications', false), 'updated');
+  late.resolve();
+  assert.equal(await first, 'updated');
+  assert.equal(appStore.getState().user?.privacyRevision, 2);
+  assert.deepEqual(appStore.getState().user?.privacySettings, remote().privacySettings);
+});
+
+it('never retries a privacy conflict across sessions, even for the same account', async () => {
+  const read = deferred<{ user: typeof user }>();
+  const writes = mock.method(apiClient, 'updateMe', async () => {
+    throw new ApiClientError('VALIDATION_ERROR', '冲突', 409, { field: 'privacyRevision' });
+  });
+  mock.method(apiClient, 'getMe', () => read.promise);
+  const previous = appStore.updatePrivacySetting('enableLocalNotifications', false);
+  await setImmediate();
+  await appStore.setAuthenticatedSession('session', user);
+  read.resolve({ user: { ...user, privacyRevision: 1 } });
+  assert.equal(await previous, 'superseded');
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(appStore.getState().user?.privacyRevision, 0);
+});
+
+it('applies an acknowledged disable even if a newer enable failed', async () => {
+  const first = deferred<void>();
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
+    if (input.privacySettings?.enableLocalNotifications) throw new Error('offline');
+    await first.promise;
+    return { user: { ...user, privacyRevision: 1,
+      privacySettings: { ...user.privacySettings, enableLocalNotifications: false } } };
+  });
+  const actions = renderHook(usePrivacyFeature);
+  const disabling = actions.toggleSetting('enableLocalNotifications', false);
+  assert.equal(await actions.toggleSetting('enableLocalNotifications', true), false);
+  first.resolve();
+  await disabling;
+  assert.equal(appStore.getState().user?.privacySettings.enableLocalNotifications, false);
   assert.equal(scheduled.size, 0);
 });
 

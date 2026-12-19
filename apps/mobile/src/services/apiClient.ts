@@ -178,6 +178,7 @@ export class ApiClient {
     schedule?: ScheduleBusySlot[];
     preferences?: UserPreferenceTag[];
     privacySettings?: Partial<PrivacySettings>;
+    privacyRevision?: number;
   }): Promise<{ user: UserProfile }> {
     return this.request('PATCH', '/auth/me', input);
   }

@@ -49,7 +49,7 @@ stub('expo-notifications', {
 });
 Object.assign(globalThis, { WebSocket: TestSocket });
 
-export const user = { id: 'alice', privacySettings: { enableLocalNotifications: true } } as UserProfile;
+export const user = { id: 'alice', privacyRevision: 0, privacySettings: { enableLocalNotifications: true } } as UserProfile;
 const createdAt = '2026-01-01T00:00:00.000Z';
 export const proposal: PendingProposal = {
   targetBranch: 'main', baseCommitId: 'commit-B',

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { initializeSchema } from '../src/db/schema';
 import { createGroupIntakeQuestions, WS_CLOSE_ACTIVITY_DELETED } from '@agree-then-go/domain';
 import type {
   Activity,
@@ -127,6 +129,53 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       assert.equal(recapRes.payload.data.user.preferences.length, 1);
       assert.equal(recapRes.payload.data.user.preferences[0]?.source, 'recap_extracted');
     }
+  });
+
+  it('adds a privacy revision once without changing existing settings', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE users (id TEXT PRIMARY KEY, privacy_settings_json TEXT NOT NULL)');
+      const saved = JSON.stringify({ enableLocalNotifications: false });
+      db.prepare('INSERT INTO users VALUES (?, ?)').run('existing', saved);
+      initializeSchema(db);
+      const read = db.prepare('SELECT privacy_revision, privacy_settings_json FROM users');
+      assert.equal(read.get()?.privacy_revision, 0);
+      db.exec('UPDATE users SET privacy_revision = 3');
+      initializeSchema(db);
+      assert.equal(read.get()?.privacy_revision, 3);
+      assert.equal(read.get()?.privacy_settings_json, saved);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rejects a delayed privacy write even when the newer write kept the previous value', async () => {
+    const token = outsider.token;
+    const read = async () => {
+      const response = await harness.requestJson<{ user: UserProfile }>('GET', '/api/v1/auth/me', { token });
+      assert.ok(response.payload.ok);
+      return response.payload.data.user;
+    };
+    const save = (enableLocalNotifications: boolean, privacyRevision?: number) =>
+      harness.requestJson('PATCH', '/api/v1/auth/me', {
+        token, body: { privacySettings: { enableLocalNotifications }, privacyRevision },
+      });
+    assert.equal((await save(false)).status, 200);
+    const before = await read();
+    const profile = await harness.requestJson('PATCH', '/api/v1/auth/me', {
+      token, body: { bio: '资料更新' },
+    });
+    assert.equal(profile.status, 200);
+    assert.equal((await read()).privacyRevision, before.privacyRevision);
+    assert.equal((await save(false, before.privacyRevision)).status, 200);
+    const late = await save(true, before.privacyRevision);
+    assert.equal(late.status, 409);
+    assert.ok(!late.payload.ok);
+    assert.equal(late.payload.error.field, 'privacyRevision');
+    const after = await read();
+    assert.equal(after.privacySettings.enableLocalNotifications, false);
+    assert.equal(after.privacyRevision, before.privacyRevision + 1);
+    assert.equal((await save(true, after.privacyRevision)).status, 200);
   });
 
   it('3. completes friend search, request flow, activity creation, direct invite, invite-link join, and 403 isolation', async () => {

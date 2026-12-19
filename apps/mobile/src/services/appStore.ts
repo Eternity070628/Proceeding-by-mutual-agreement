@@ -37,6 +37,12 @@ import { RealtimeRoomManager } from './wsManager';
 
 type Listener = () => void;
 const SYNC_ERROR = '活动同步失败，正在重试';
+const ACTIVITY_LOAD_ERROR = '活动数据加载失败，请刷新重试';
+const FRIENDS_LOAD_ERROR = '好友数据加载失败，请刷新重试';
+
+function isInvalidSession(error: unknown): boolean {
+  return error instanceof ApiClientError && (error.status === 401 || error.code === 'AUTH_TOKEN_INVALID');
+}
 
 class AppStore {
   private state: AppStoreState = INITIAL_APP_STORE_STATE;
@@ -44,7 +50,7 @@ class AppStore {
   private session = 0;
   private selection = 0;
   private listRequest = 0;
-  private readonly privacyWrites = new Map<keyof PrivacySettings, symbol>();
+  private readonly privacyWrites = new Map<keyof PrivacySettings, { requested: number; applied: number }>();
   private snapshotEvents: AnyRealtimeEvent[] | null = null;
   private readonly wsManager: RealtimeRoomManager;
 
@@ -137,8 +143,15 @@ class AppStore {
       const { user } = await apiClient.getMe();
       if (session !== this.session) return;
       await this.loadSession(savedToken, user);
-    } catch {
-      if (session === this.session) await this.logout();
+    } catch (error) {
+      if (session !== this.session) return;
+      if (isInvalidSession(error)) {
+        await this.logout();
+        return;
+      }
+      // An unverified token stays in secure storage only, ready for a later retry.
+      apiClient.setToken(null);
+      this.setState({ authStatus: 'unauthenticated', lastError: '登录状态暂时无法验证，请联网后重试' });
     }
   }
 
@@ -149,13 +162,23 @@ class AppStore {
   }
 
   private async loadSession(token: string, user: UserProfile): Promise<void> {
+    const session = this.session;
     apiClient.setToken(token);
     this.setState({ authStatus: 'authenticated', token, user });
-    await Promise.all([
+    const [friends, activities] = await Promise.allSettled([
       this.refreshFriends(),
       this.refreshActivities(true),
       !user.privacySettings.enableLocalNotifications && this.disableReminders(user.id),
     ]);
+    if (session !== this.session) return;
+    for (const result of [friends, activities]) {
+      if (result.status === 'rejected' && isInvalidSession(result.reason)) {
+        await this.logout();
+        throw result.reason;
+      }
+    }
+    if (activities.status === 'rejected') this.setState({ lastError: ACTIVITY_LOAD_ERROR });
+    else if (friends.status === 'rejected') this.setState({ lastError: FRIENDS_LOAD_ERROR });
   }
 
   public async logout(): Promise<void> {
@@ -179,8 +202,33 @@ class AppStore {
     // Profile and recap responses include a potentially stale copy of every setting.
     const current = this.state.user;
     if (current?.id === user.id) {
-      this.setState({ user: { ...user, privacySettings: current.privacySettings } });
+      this.setState({
+        user: { ...user, privacySettings: current.privacySettings, privacyRevision: current.privacyRevision },
+      });
     }
+  }
+
+  private async savePrivacySetting(
+    key: keyof PrivacySettings, value: boolean, current: () => boolean,
+  ): Promise<UserProfile | null> {
+    let revision = this.state.user?.privacyRevision ?? 0;
+    // Independent keys share a server revision. Rebase only the latest intent for this key.
+    for (let attempt = 0; current(); attempt++) {
+      try {
+        const { user } = await apiClient.updateMe({
+          privacySettings: { [key]: value }, privacyRevision: revision,
+        });
+        return user;
+      } catch (error) {
+        if (!current()) return null;
+        if (!(error instanceof ApiClientError) || error.status !== 409 ||
+            error.field !== 'privacyRevision' || attempt >= 3) throw error;
+        const { user } = await apiClient.getMe();
+        if (user.id !== this.state.user?.id) return null;
+        revision = user.privacyRevision;
+      }
+    }
+    return null;
   }
 
   public async updatePrivacySetting(
@@ -190,28 +238,37 @@ class AppStore {
   ): Promise<'updated' | 'superseded' | 'cleanupFailed'> {
     const userId = this.state.user?.id;
     if (!userId) return 'superseded';
-    const write = Symbol(key);
-    this.privacyWrites.set(key, write);
+    const order = this.privacyWrites.get(key) ?? { requested: 0, applied: 0 };
+    this.privacyWrites.set(key, order);
+    const write = ++order.requested;
+    const sameSession = () => this.privacyWrites.get(key) === order;
+    const latest = () => sameSession() && order.requested === write;
     // A permission prompt can outlive both the toggle and the login session.
     if (beforeWrite) await beforeWrite();
-    if (this.privacyWrites.get(key) !== write) return 'superseded';
-    const { user } = await apiClient.updateMe({ privacySettings: { [key]: value } });
+    const user = await this.savePrivacySetting(key, value, latest);
     const current = this.state.user;
-    if (this.privacyWrites.get(key) !== write || user.id !== userId || current?.id !== userId) {
+    if (!user || !sameSession() || write <= order.applied || user.id !== userId || current?.id !== userId) {
       return 'superseded';
     }
+    // A later attempt may fail. Never discard a confirmed opt-out until a newer write succeeds.
+    if (!latest() && user.privacySettings[key]) return 'superseded';
+    order.applied = write;
     const privacySettings = { ...current.privacySettings, [key]: user.privacySettings[key] };
-    this.setState({ user: { ...current, privacySettings } });
+    const privacyRevision = Math.max(current.privacyRevision ?? 0, user.privacyRevision ?? 0);
+    this.setState({ user: { ...current, privacySettings, privacyRevision } });
     if (key === 'enableLocalNotifications' && !privacySettings.enableLocalNotifications) {
       const cleared = await this.disableReminders(userId);
-      if (this.privacyWrites.get(key) !== write) return 'superseded';
+      if (!latest()) return 'superseded';
       if (!cleared) return 'cleanupFailed';
     }
-    return 'updated';
+    return latest() ? 'updated' : 'superseded';
   }
 
   public setFriends(friends: FriendsOverview): void {
-    this.setState({ friends });
+    this.setState({
+      friends,
+      lastError: this.state.lastError === FRIENDS_LOAD_ERROR ? null : this.state.lastError,
+    });
   }
 
   public async refreshFriends(): Promise<FriendsOverview | null> {
@@ -221,7 +278,7 @@ class AppStore {
     const session = this.session;
     const friends = await apiClient.getFriends();
     if (session !== this.session) return null;
-    this.setState({ friends });
+    this.setFriends(friends);
     return friends;
   }
 
@@ -265,9 +322,13 @@ class AppStore {
       const current = overview && item.activity.eventSeq < overview.eventSeq
         ? this.state.activities.find((old) => old.activity.id === activeId) ?? item
         : item;
-      return current.activity.eventSeq <= this.state.todoListSeq
-        ? { ...current, pendingTodoCount: this.state.todoSummary.pendingCount }
-        : current;
+      const seq = current.activity.eventSeq;
+      return {
+        ...current,
+        ...(overview && seq < this.state.rosterSeq ? memberCounts(overview.members) : {}),
+        pendingTodoCount: seq <= this.state.todoListSeq
+          ? this.state.todoSummary.pendingCount : current.pendingTodoCount,
+      };
     });
     let activeRead: Promise<void> | undefined;
     if (activeId && remaining.has(activeId)) {
@@ -282,6 +343,9 @@ class AppStore {
     // A deletion event already cancelled its own room. Limit that follow-up to known rooms.
     const known = reason === 'deletion' ? new Set(previous.map((item) => item.activity.id)) : undefined;
     await Promise.all([activeRead, this.reconcileInactiveReminders(list, known)]);
+    if (session === this.session && request === this.listRequest && this.state.lastError === ACTIVITY_LOAD_ERROR) {
+      this.setState({ lastError: null });
+    }
   }
 
   private async reconcileInactiveReminders(
@@ -355,6 +419,8 @@ class AppStore {
     const current = this.activityGuard(activityId);
     const valid = () => current() && this.snapshotEvents === events;
     const startSeq = this.wsManager.getReceivedSeq();
+    const initialRoster = this.state.overview?.members;
+    const initialRosterSeq = this.state.rosterSeq;
     // Establish a sequence baseline first so changes during the other reads can be
     // detected on connect. A parallel overview could otherwise skip an unseen event.
     const readSnapshot = async () => {
@@ -392,7 +458,9 @@ class AppStore {
     for (const read of [group, consensus]) {
       if (read.eventSeq > latestRoster.eventSeq && read.members) latestRoster = read;
     }
-    const { members } = latestRoster;
+    // Compare at request start. Joins during the read are replayed below.
+    const members = initialRoster && initialRosterSeq > latestRoster.eventSeq
+      ? initialRoster : latestRoster.members;
     const viewerId = this.state.user?.id ?? null;
     const normalizedOverview: ActivityOverview = {
       ...overview,
@@ -422,6 +490,7 @@ class AppStore {
     const keepIntake = this.state.intakeSeq > groupSeq ? this.state.group : null;
     let next: AppStoreState = {
       ...withTodos,
+      rosterSeq: Math.max(initialRosterSeq, latestRoster.eventSeq),
       consensusWrites: {},
       voteListSeq: consensus.eventSeq,
       activities: withTodos.activities.map((item) => item.activity.id === activityId ? {
@@ -451,7 +520,8 @@ class AppStore {
     this.setState({
       ...next,
       wsStatus: this.wsManager.getState(),
-      lastError: this.state.lastError === SYNC_ERROR ? null : this.state.lastError,
+      lastError: this.state.lastError === SYNC_ERROR || this.state.lastError === ACTIVITY_LOAD_ERROR
+        ? null : this.state.lastError,
       unreadAgreeCount: this.state.unreadAgreeCount,
       unreadGroupCount: this.state.unreadGroupCount,
     });

@@ -102,6 +102,7 @@ erDiagram
     text avatar_color
     text bio
     text privacy_settings_json
+    integer privacy_revision
     text schedule_json
     text preferences_json
     text recaps_json
