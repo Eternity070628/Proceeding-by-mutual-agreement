@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { initializeSchema } from '../src/db/schema';
 import { createGroupIntakeQuestions, WS_CLOSE_ACTIVITY_DELETED } from '@agree-then-go/domain';
 import type {
   Activity,
@@ -129,6 +131,85 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     }
   });
 
+  it('adds a privacy revision once without changing existing settings', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE users (id TEXT PRIMARY KEY, privacy_settings_json TEXT NOT NULL)');
+      const saved = JSON.stringify({ enableLocalNotifications: false });
+      db.prepare('INSERT INTO users VALUES (?, ?)').run('existing', saved);
+      initializeSchema(db);
+      const read = db.prepare('SELECT privacy_revision, privacy_settings_json, privacy_revisions_json FROM users');
+      assert.equal(read.get()?.privacy_revision, 0);
+      assert.equal(read.get()?.privacy_revisions_json, '{}');
+      const revisions = JSON.stringify({ enableLocalNotifications: 2, shareScheduleWithGroup: 3 });
+      db.prepare('UPDATE users SET privacy_revision = 3, privacy_revisions_json = ?').run(revisions);
+      initializeSchema(db);
+      assert.equal(read.get()?.privacy_revision, 3);
+      assert.equal(read.get()?.privacy_revisions_json, revisions);
+      assert.equal(read.get()?.privacy_settings_json, saved);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rejects a delayed privacy write even when the newer write kept the previous value', async () => {
+    const token = outsider.token;
+    const read = async () => {
+      const response = await harness.requestJson<{ user: UserProfile }>('GET', '/api/v1/auth/me', { token });
+      assert.ok(response.payload.ok);
+      return response.payload.data.user;
+    };
+    const save = (enableLocalNotifications: boolean, privacyRevision?: number) =>
+      harness.requestJson('PATCH', '/api/v1/auth/me', {
+        token, body: { privacySettings: { enableLocalNotifications }, privacyRevision },
+      });
+    const initial = await read();
+    assert.equal((await save(false, initial.privacyRevision)).status, 200);
+    const before = await read();
+    assert.equal((await save(true)).status, 400);
+    assert.equal((await read()).privacyRevision, before.privacyRevision);
+    const profile = await harness.requestJson('PATCH', '/api/v1/auth/me', {
+      token, body: { bio: '资料更新' },
+    });
+    assert.equal(profile.status, 200);
+    assert.equal((await read()).privacyRevision, before.privacyRevision);
+    assert.equal((await save(false, before.privacyRevision)).status, 200);
+    const late = await save(true, before.privacyRevision);
+    assert.equal(late.status, 409);
+    assert.ok(!late.payload.ok);
+    assert.equal(late.payload.error.field, 'privacySettings.enableLocalNotifications');
+    const after = await read();
+    assert.equal(after.privacySettings.enableLocalNotifications, false);
+    assert.equal(after.privacyRevision, before.privacyRevision + 1);
+    assert.equal((await save(true, after.privacyRevision)).status, 200);
+  });
+
+  it('checks field revisions independently and rejects mixed stale writes atomically', async () => {
+    const token = outsider.token;
+    const read = async () => {
+      const response = await harness.requestJson<{ user: UserProfile }>('GET', '/api/v1/auth/me', { token });
+      assert.ok(response.payload.ok);
+      return response.payload.data.user;
+    };
+    const save = (privacyRevision: number, privacySettings: Partial<UserProfile['privacySettings']>) =>
+      harness.requestJson('PATCH', '/api/v1/auth/me', { token, body: { privacySettings, privacyRevision } });
+    const base = (await read()).privacyRevision;
+    assert.equal((await save(base, { enableLocalNotifications: false })).status, 200);
+    assert.equal((await save(base, { shareScheduleWithGroup: false })).status, 200);
+    const both = await read();
+    assert.equal(both.privacyRevisions.enableLocalNotifications, base + 1);
+    assert.equal(both.privacyRevisions.shareScheduleWithGroup, base + 2);
+    assert.equal(both.privacySettings.enableLocalNotifications, false);
+    assert.equal(both.privacySettings.shareScheduleWithGroup, false);
+    assert.equal((await save(base, {
+      enableLocalNotifications: true, enableSystemCalendarSync: !both.privacySettings.enableSystemCalendarSync,
+    })).status, 409);
+    assert.equal((await save(base + 3, { enableLocalNotifications: true })).status, 409);
+    assert.deepEqual(await read(), both);
+    assert.equal((await save(base + 1, { enableLocalNotifications: true })).status, 200);
+    assert.equal((await read()).privacySettings.enableLocalNotifications, true);
+  });
+
   it('3. completes friend search, request flow, activity creation, direct invite, invite-link join, and 403 isolation', async () => {
     const searchRes = await harness.requestJson<{ users: PublicUserSummary[] }>(
       'GET',
@@ -247,6 +328,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     if (!startRes.payload.ok) {
       throw new Error('Start intake failed');
     }
+    const { id: intakeId } = startRes.payload.data.groupIntake;
     const questions = startRes.payload.data.groupIntake.questions.map((q) => q.question);
     assert.equal(questions.length, 4);
 
@@ -255,7 +337,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       `/api/v1/activities/${activity.id}/group/intake/answer`,
       {
         token: alice.token,
-        body: { questionKey: 'group_time', selectedOptions: [], customText: '   ' },
+        body: { intakeId, questionKey: 'group_time', selectedOptions: [], customText: '   ' },
       },
     );
     assert.equal(blankRes.status, 400);
@@ -304,7 +386,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
           conflicts?: ConflictItem[];
         }>('POST', `/api/v1/activities/${activity.id}/group/intake/answer`, {
           token: participant.token,
-          body: { questionKey, ...ans },
+          body: { intakeId, questionKey, ...ans },
         });
         assert.equal(res.status, 200);
         if (res.payload.ok && res.payload.data.conflicts) {
@@ -318,7 +400,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       `/api/v1/activities/${activity.id}/group/intake/answer`,
       {
         token: alice.token,
-        body: { questionKey: 'group_time', selectedOptions: ['全天都可以'] },
+        body: { intakeId, questionKey: 'group_time', selectedOptions: ['全天都可以'] },
       },
     );
     assert.equal(lockedRes.status, 409);
@@ -627,6 +709,47 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     if (delRes.payload.ok) {
       assert.equal(delRes.payload.data.deletedId, todoId);
       assert.equal(delRes.payload.data.summary.doneCount, 0);
+    }
+  });
+
+  it('sends opt-outs only to this account, including on reconnect without a room gap', async () => {
+    const connect = (token: string) => harness.connectWs({ token, activityId: activity.id });
+    const first = await connect(alice.token);
+    const second = await connect(alice.token);
+    const peer = await connect(bob.token);
+    try {
+      const hello = await first.waitForFrame((f) => f.type === 'connected');
+      assert.ok(hello.type === 'connected');
+      await second.waitForFrame((f) => f.type === 'connected');
+      await peer.waitForFrame((f) => f.type === 'connected');
+      const read = await harness.requestJson<{ user: UserProfile }>(
+        'GET', '/api/v1/auth/me', { token: alice.token },
+      );
+      assert.ok(read.payload.ok);
+      const privacyRevision = read.payload.data.user.privacyRevision;
+      const write = await harness.requestJson('PATCH', '/api/v1/auth/me', {
+        token: alice.token, body: { privacyRevision, privacySettings: { enableLocalNotifications: false } },
+      });
+      assert.equal(write.status, 200);
+      const expected = { type: 'notifications.disabled', revision: privacyRevision + 1 };
+      for (const client of [first, second]) {
+        assert.deepEqual(await client.waitForFrame((f) =>
+          f.type === 'notifications.disabled' && f.revision === expected.revision), expected);
+      }
+      peer.ws.send(JSON.stringify({ type: 'ping' }));
+      await peer.waitForFrame((f) => f.type === 'pong');
+      assert.ok(!peer.frames.some((f) => f.type === 'notifications.disabled'));
+      const reconnect = await harness.connectWs({
+        token: alice.token, activityId: activity.id, sinceSeq: hello.currentSeq,
+      });
+      try {
+        assert.deepEqual(await reconnect.waitForFrame((f) => f.type === 'connected'), hello);
+        assert.deepEqual(await reconnect.waitForFrame((f) => f.type === 'notifications.disabled'), expected);
+      } finally {
+        await reconnect.close();
+      }
+    } finally {
+      await Promise.all([first.close(), second.close(), peer.close()]);
     }
   });
 
@@ -965,6 +1088,47 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.equal(read.payload.data.negotiationSummary.pendingProposalCount, 0);
   });
 
+  it('rejects stale and invalid answers without locking the new round or advancing its sequence', async () => {
+    const token = alice.token;
+    const created = await harness.requestJson<{ activity: Activity }>('POST', '/api/v1/activities', {
+      token, body: { title: '问答换轮', category: 'outing', dateLabel: '周六', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const path = '/api/v1/activities/' + created.payload.data.activity.id + '/group';
+    const question = createGroupIntakeQuestions('outing')[0]!;
+    const start = async (options: string[]) => {
+      const res = await harness.requestJson<{ groupIntake: GroupIntakeState; eventSeq: number }>(
+        'POST', path + '/intake/start', {
+          token, body: { questions: [{ ...question, options, multiSelect: false, allowCustomText: false }] },
+        },
+      );
+      assert.ok(res.payload.ok);
+      return res.payload.data;
+    };
+    const old = await start(['上午', '下午']);
+    const duplicate = await harness.requestJson('POST', path + '/intake/start', {
+      token, body: { questions: [question, question] },
+    });
+    assert.equal(duplicate.status, 400);
+    const current = await start(['下午', '晚上']);
+    const answer = (intakeId: string | undefined, selectedOptions: string[], customText?: string) =>
+      harness.requestJson('POST', path + '/intake/answer', {
+        token, body: { intakeId, questionKey: question.key, selectedOptions, customText },
+      });
+    const id = current.groupIntake.id;
+    assert.equal((await answer(old.groupIntake.id, ['上午'])).status, 409);
+    assert.equal((await answer(old.groupIntake.id, ['下午'])).status, 409);
+    assert.equal((await answer(undefined, ['下午'])).status, 400);
+    assert.equal((await answer(id, ['上午'])).status, 400);
+    assert.equal((await answer(id, ['下午', '晚上'])).status, 400);
+    assert.equal((await answer(id, [], '自填')).status, 400);
+    const read = await harness.requestJson<GroupOverview>('GET', path, { token });
+    assert.ok(read.payload.ok);
+    assert.equal(read.payload.data.eventSeq, current.eventSeq);
+    assert.deepEqual(read.payload.data.groupIntake, current.groupIntake);
+    assert.equal((await answer(id, ['晚上'])).status, 200);
+  });
+
   it('locks completed intake rounds and preserves ballots when a new member joins', async () => {
     const base = '/api/v1/activities';
     const created = await harness.requestJson<{ activity: Activity }>('POST', base, {
@@ -978,12 +1142,13 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       token, body: { inviteCode },
     });
     const question = createGroupIntakeQuestions('outing')[0]!;
-    const start = await harness.requestJson<{ eventSeq: number }>(
+    const start = await harness.requestJson<{ eventSeq: number; groupIntake: GroupIntakeState }>(
       'POST', path + '/group/intake/start', {
         token: alice.token, body: { questions: [question] },
       },
     );
     assert.ok(start.payload.ok);
+    const intakeId = start.payload.data.groupIntake.id;
     const owner = await harness.connectWs({ token: alice.token, activityId: id });
     try {
       assert.equal((await join(bob.token)).status, 201);
@@ -1003,7 +1168,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     const answer = (token: string, index: number) => harness.requestJson<{
       eventSeq: number; groupIntake: GroupIntakeState;
     }>('POST', path + '/group/intake/answer', {
-      token, body: { questionKey: question.key, selectedOptions: [question.options[index]] },
+      token, body: { intakeId, questionKey: question.key, selectedOptions: [question.options[index]] },
     });
     const first = await answer(alice.token, 0);
     assert.ok(first.payload.ok);

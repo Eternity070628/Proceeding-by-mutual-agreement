@@ -79,21 +79,24 @@ export function usePrivacyFeature(): PrivacyFeatureState {
       setError(null);
       setFeedback(null);
       try {
-        if (key === 'enableLocalNotifications' && value) {
-          const perm = await requestNotificationPermission();
-          setNotificationPermission(perm);
+        const askPermission = key === 'enableLocalNotifications' && value
+          ? async () => setNotificationPermission(await requestNotificationPermission())
+          : undefined;
+        const result = await appStore.updatePrivacySetting(key, value, askPermission);
+        if (result === 'superseded') return false;
+        if (result === 'unverified') {
+          setError('开启请求已提交，暂时无法核实最新通知设置，请联网后刷新确认。');
+          return false;
         }
-
-        const { user: updated } = await apiClient.updateMe({
-          privacySettings: { [key]: value },
-        });
-        appStore.setUser(updated);
-        if (key === 'enableLocalNotifications' && !value) {
-          const cleared = await appStore.disableReminders(updated.id);
-          if (!cleared) {
-            setError('推送已关闭，部分系统提醒未能撤销，请重试');
-            return false;
-          }
+        if (result === 'conflict') {
+          setError(value
+            ? '此开关已在其他会话中关闭，已同步最新设置。如需开启，请再次确认。'
+            : '此开关已在其他会话中开启，已同步最新设置。如需关闭，请再次确认。');
+          return false;
+        }
+        if (result === 'cleanupFailed') {
+          setError('推送已关闭，部分系统提醒未能撤销，请重试');
+          return false;
         }
         setFeedback('隐私与权限设置已更新');
         return true;

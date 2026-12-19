@@ -177,8 +177,10 @@ export class ApiClient {
     bio?: string;
     schedule?: ScheduleBusySlot[];
     preferences?: UserPreferenceTag[];
-    privacySettings?: Partial<PrivacySettings>;
-  }): Promise<{ user: UserProfile }> {
+  } & (
+    | { privacySettings: Partial<PrivacySettings>; privacyRevision: number }
+    | { privacySettings?: never; privacyRevision?: never }
+  )): Promise<{ user: UserProfile }> {
     return this.request('PATCH', '/auth/me', input);
   }
 
@@ -281,7 +283,7 @@ export class ApiClient {
 
   public answerGroupIntake(
     activityId: string,
-    input: { questionKey: string; selectedOptions: string[]; customText?: string },
+    input: { intakeId: string; questionKey: string; selectedOptions: string[]; customText?: string },
   ): Promise<GroupIntakeWrite> {
     return this.request(
       'POST',

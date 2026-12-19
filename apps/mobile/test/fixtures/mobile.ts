@@ -1,7 +1,9 @@
 import Module from 'node:module';
-import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
+import {
+  createInitialPlanSnapshot, createPlanCommit, DEFAULT_PRIVACY_SETTINGS, deriveBudgetSummary,
+} from '@agree-then-go/domain';
 import type {
-  ActivityListItem, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
+  ActivityListItem, ActivityMember, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
 } from '@agree-then-go/domain';
 
 function stub(name: string, exports: object) {
@@ -32,11 +34,21 @@ export const scheduled = new Map<string, NativeRequest>();
 let serial = 0;
 
 stub('expo-constants', {});
-stub('react-native', { Platform: { OS: 'android' } });
+stub('expo-clipboard', {});
+export const appState = { onChange: (_state: string) => {} };
+stub('react-native', {
+  Platform: { OS: 'android' },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      appState.onChange = listener;
+    },
+  },
+});
 stub('expo-secure-store', { setItemAsync: async () => {}, deleteItemAsync: async () => {} });
 stub('expo-notifications', {
   SchedulableTriggerInputTypes: { TIME_INTERVAL: 'timeInterval' },
   getPermissionsAsync: async () => ({ granted: true }),
+  requestPermissionsAsync: async () => ({ granted: true }),
   getAllScheduledNotificationsAsync: async () => [...scheduled.values()],
   cancelScheduledNotificationAsync: async (id: string) => scheduled.delete(id),
   scheduleNotificationAsync: async ({ content }: NativeRequest) => {
@@ -47,7 +59,24 @@ stub('expo-notifications', {
 });
 Object.assign(globalThis, { WebSocket: TestSocket });
 
-export const user = { id: 'alice', privacySettings: { enableLocalNotifications: true } } as UserProfile;
+export const user = {
+  id: 'alice', privacyRevision: 0,
+  privacyRevisions: {
+    enableLocalNotifications: 0, enableSystemCalendarSync: 0, enableAiPreferenceLearning: 0, shareScheduleWithGroup: 0,
+  },
+  privacySettings: { ...DEFAULT_PRIVACY_SETTINGS },
+} as UserProfile;
+
+export function privacyWrite(
+  previous: UserProfile, key: keyof UserProfile['privacySettings'], value: boolean,
+): UserProfile {
+  const revision = previous.privacyRevision + 1;
+  return {
+    ...previous, privacyRevision: revision,
+    privacyRevisions: { ...previous.privacyRevisions, [key]: revision },
+    privacySettings: { ...previous.privacySettings, [key]: value },
+  };
+}
 const createdAt = '2026-01-01T00:00:00.000Z';
 export const proposal: PendingProposal = {
   targetBranch: 'main', baseCommitId: 'commit-B',
@@ -78,6 +107,13 @@ export function intake(completedMemberIds: string[]): GroupIntakeState {
   };
 }
 
+export function member(userId: string, confirmed: boolean, activityId = 'B'): ActivityMember {
+  return {
+    activityId, userId, nickname: userId, avatarColor: 'blue', role: userId === user.id ? 'owner' : 'member',
+    confirmed, constraints: null, joinedAt: createdAt,
+  };
+}
+
 export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {
   const snapshot = createInitialPlanSnapshot({ title: id, dateLabel: '周末', memberCount: 2, budgetCap });
   const activeCommit = createPlanCommit({
@@ -91,7 +127,8 @@ export function overview(id: string, eventSeq: number, budgetCap = 200): Activit
       inviteCode: 'code', ownerId: user.id, activeBranch: 'main', activeCommitId: activeCommit.id,
       latestMainCommitId: activeCommit.id, createdAt,
     },
-    activeCommit, eventSeq, members: [], weather: null, budgetSummary: deriveBudgetSummary(snapshot),
+    activeCommit, eventSeq, members: [member(user.id, true, id), member('peer', false, id)],
+    weather: null, budgetSummary: deriveBudgetSummary(snapshot),
     todoSummary: { pendingCount: 1, soonCount: 0, doneCount: 0, nextReminder: null },
     negotiationSummary: {
       hardConflictCount: 0, compatibleDiffCount: 0, missingInfoCount: 0,

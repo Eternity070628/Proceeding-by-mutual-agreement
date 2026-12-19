@@ -29,7 +29,10 @@ export function useAuthFeature(): AuthFeatureState {
   }, []);
 
   const bootstrapSession = useCallback(async () => {
+    setFormError(null);
     await appStore.bootstrapSession();
+    const state = appStore.getState();
+    if (state.authStatus === 'unauthenticated') setFormError(state.lastError);
   }, []);
 
   const login = useCallback(async (account: string, password: string): Promise<boolean> => {

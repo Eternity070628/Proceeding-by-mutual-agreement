@@ -1,6 +1,7 @@
 import {
   deriveBudgetSummary,
   type ActivityListItem,
+  type ActivityMember,
   type ActivityOverview,
   type AnyRealtimeEvent,
   type ConsensusOverview,
@@ -27,6 +28,8 @@ export interface AppStoreState {
   activities: ActivityListItem[];
   activeActivityId: string | null;
   overview: ActivityOverview | null;
+  // Member reads and joins can lead the contiguous room cursor.
+  rosterSeq: number;
   group: GroupOverview | null;
   intakeSeq: number;
   consensus: ConsensusOverview | null;
@@ -59,6 +62,7 @@ export const INITIAL_APP_STORE_STATE: AppStoreState = {
   activities: [],
   activeActivityId: null,
   overview: null,
+  rosterSeq: 0,
   group: null,
   intakeSeq: 0,
   consensus: null,
@@ -97,6 +101,7 @@ export function clearActiveActivity(state: AppStoreState): AppStoreState {
     ...state,
     activeActivityId: null,
     overview: null,
+    rosterSeq: 0,
     group: null,
     intakeSeq: 0,
     consensus: null,
@@ -186,9 +191,11 @@ export function applyConsensusWrite(state: AppStoreState, write: ConsensusWrite)
   };
 }
 
-/**
- * Pure reducer applying authoritative WebSocket events to the client global state.
- */
+export function memberCounts(members: readonly ActivityMember[]) {
+  return { memberCount: members.length, confirmedCount: members.filter((m) => m.confirmed).length };
+}
+
+/** Pure reducer applying authoritative WebSocket events to the client global state. */
 export function applyRealtimeEventToState(
   state: AppStoreState,
   event: AnyRealtimeEvent,
@@ -220,24 +227,18 @@ export function applyRealtimeEventToState(
 
     case 'group.member.joined': {
       const joined = event.payload.member;
-      const mergeMembers = <T extends { userId: string }>(list: T[], item: T): T[] =>
-        list.some((m) => m.userId === item.userId) ? list : [...list, item];
+      const roster = state.overview?.members ?? state.group?.members ?? state.consensus?.members;
+      if (!roster) return state;
+      const members = roster.some((item) => item.userId === joined.userId) ? roster : [...roster, joined];
 
       return {
         ...state,
-        overview: state.overview
-          ? {
-              ...state.overview,
-              eventSeq: event.seq,
-              members: mergeMembers(state.overview.members, joined),
-            }
-          : null,
-        group: state.group
-          ? { ...state.group, members: mergeMembers(state.group.members, joined) }
-          : null,
-        consensus: state.consensus
-          ? { ...state.consensus, members: mergeMembers(state.consensus.members, joined) }
-          : null,
+        rosterSeq: Math.max(state.rosterSeq, event.seq),
+        activities: state.activities.map((item) => item.activity.id === event.activityId
+          ? { ...item, ...memberCounts(members) } : item),
+        overview: state.overview ? { ...state.overview, eventSeq: event.seq, members } : null,
+        group: state.group ? { ...state.group, members } : null,
+        consensus: state.consensus ? { ...state.consensus, members } : null,
       };
     }
 

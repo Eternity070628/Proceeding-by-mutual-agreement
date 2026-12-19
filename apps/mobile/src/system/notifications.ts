@@ -103,6 +103,15 @@ function computeTriggerSeconds(todo: TodoItem): number {
   return 60 * 30;
 }
 
+interface VerifiedReminder {
+  permission: NotificationPermissionState;
+  isCurrent: () => boolean;
+}
+
+const staleReminder: ScheduleReminderResult = {
+  scheduled: false, mode: 'disabled', message: '待办或提醒设置已变化，本次未安排提醒',
+};
+
 /**
  * Schedules a local reminder for a todo item.
  * Automatically degrades to an in-app banner on Web or when notification permission is denied.
@@ -111,15 +120,18 @@ export function scheduleTodoReminder(
   todo: TodoItem,
   notificationsEnabled: boolean,
   userId: string,
+  verified?: VerifiedReminder,
 ): Promise<ScheduleReminderResult> {
-  return enqueue(() => schedule(todo, notificationsEnabled, userId));
+  return enqueue(() => schedule(todo, notificationsEnabled, userId, verified));
 }
 
 async function schedule(
   todo: TodoItem,
   notificationsEnabled: boolean,
   userId: string,
+  verified?: VerifiedReminder,
 ): Promise<ScheduleReminderResult> {
+  if (verified && !verified.isCurrent()) return staleReminder;
   if (!notificationsEnabled) {
     return {
       scheduled: false,
@@ -148,7 +160,7 @@ async function schedule(
     };
   }
 
-  const status = await requestNotificationPermission();
+  const status = verified?.permission ?? await requestNotificationPermission();
   if (status !== 'granted') {
     emitInAppReminder(todo, body, userId);
     return {
@@ -160,6 +172,7 @@ async function schedule(
 
   try {
     await cancelMatching(userId, todo.activityId, todo.id);
+    if (verified && !verified.isCurrent()) return staleReminder;
     const seconds = computeTriggerSeconds(todo);
     const notificationId = await Notifications.scheduleNotificationAsync({
       content: {
@@ -172,6 +185,10 @@ async function schedule(
         seconds,
       },
     });
+    if (verified && !verified.isCurrent()) {
+      await Notifications.cancelScheduledNotificationAsync(notificationId);
+      return staleReminder;
+    }
     return {
       scheduled: true,
       mode: 'native',
@@ -179,6 +196,7 @@ async function schedule(
       message: '已设置本地推送提醒',
     };
   } catch {
+    if (verified && !verified.isCurrent()) return staleReminder;
     emitInAppReminder(todo, body, userId);
     return {
       scheduled: true,
@@ -186,6 +204,27 @@ async function schedule(
       message: '设备推送调度不可用，已切换为应用内提醒',
     };
   }
+}
+
+function isTodoReminder(data: Record<string, unknown> | undefined | null, userId: string):
+  data is { userId: string; todoId: string; activityId: string } {
+  return data?.userId === userId && typeof data.todoId === 'string' && typeof data.activityId === 'string';
+}
+
+/** Only rooms with local jobs need a todo read after a list refresh. */
+export function scheduledTodoActivities(userId: string): Promise<Set<string> | null> {
+  return enqueue(async () => {
+    const rooms = new Set<string>();
+    if (Platform.OS === 'web') return rooms;
+    try {
+      for (const { content } of await Notifications.getAllScheduledNotificationsAsync()) {
+        if (isTodoReminder(content.data, userId)) rooms.add(content.data.activityId);
+      }
+      return rooms;
+    } catch {
+      return null;
+    }
+  });
 }
 
 // The OS queue survives restarts. Never cancel another account's or unrelated tasks.
@@ -200,8 +239,7 @@ async function cancelMatching(
     const requests = await Notifications.getAllScheduledNotificationsAsync();
     const matches = requests.filter(({ content }) => {
       const data = content.data;
-      return data?.userId === userId && typeof data.todoId === 'string' &&
-        typeof data.activityId === 'string' &&
+      return isTodoReminder(data, userId) &&
         (activityId === undefined || data.activityId === activityId) &&
         (todoId === undefined || data.todoId === todoId) && !keep?.has(data.todoId);
     });
