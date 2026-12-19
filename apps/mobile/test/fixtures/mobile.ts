@@ -103,6 +103,17 @@ export function todo(activityId: string): TodoItem {
   return { id: 'todo-' + activityId, activityId, title: '待办', remindOffset: '15分钟' } as TodoItem;
 }
 
+export function todoSnapshot(activityId: string, eventSeq: number, ...ids: string[]) {
+  const todos = ids.map((id) => ({ ...todo(activityId), id }));
+  return {
+    eventSeq,
+    todos,
+    summary: {
+      pendingCount: todos.length, soonCount: 0, doneCount: 0, nextReminder: todos[0] ?? null,
+    },
+  };
+}
+
 export function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });

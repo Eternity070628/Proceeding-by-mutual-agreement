@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { TodoItem } from '@agree-then-go/domain';
+import type { TodoItem, TodoSnapshot } from '@agree-then-go/domain';
 import type { ServerContext } from '../context';
 import { requireActivityMember, requireAuth } from '../auth/guards';
 import { queryAll, runInTransaction } from '../db/database';
@@ -66,11 +66,12 @@ export function registerTodoRoutes(app: FastifyInstance, ctx: ServerContext): vo
   app.get('/api/v1/activities/:id/todos', async (request, reply) => {
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const params = request.params as { id: string };
-    const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
-
-    const todos = listActivityTodos(ctx, activity.id);
-    const summary = computeTodoSummary(todos);
-    return sendOk(reply, { todos, summary });
+    const snapshot = runInTransaction(ctx.db, (): TodoSnapshot => {
+      const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
+      const todos = listActivityTodos(ctx, activity.id);
+      return { eventSeq: activity.eventSeq, todos, summary: computeTodoSummary(todos) };
+    });
+    return sendOk(reply, snapshot);
   });
 
   app.post('/api/v1/activities/:id/todos', async (request, reply) => {

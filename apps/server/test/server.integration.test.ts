@@ -22,6 +22,7 @@ import type {
   PrivacyExportArchive,
   PublicUserSummary,
   TodoItem,
+  TodoSnapshot,
   TodoSummary,
   UserProfile,
   VoteGroup,
@@ -688,6 +689,14 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       });
       const todoFrame = await todoPromise;
       assert.equal(todoFrame.type, 'event');
+      assert.equal(todoFrame.event.type, 'todo.list.synced');
+      const todoRead = await harness.requestJson<TodoSnapshot>(
+        'GET', `/api/v1/activities/${activity.id}/todos`, { token: bob.token },
+      );
+      assert.ok(todoRead.payload.ok);
+      assert.deepEqual(todoRead.payload.data, {
+        ...todoFrame.event.payload, eventSeq: todoFrame.event.seq,
+      });
 
       const verPromise = clientBob.waitForFrame(
         (f) => f.type === 'event' && f.event.type === 'version.active.changed',

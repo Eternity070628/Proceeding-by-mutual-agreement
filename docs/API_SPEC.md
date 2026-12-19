@@ -292,7 +292,7 @@ export interface VoteGroup {
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /activities/:id/todos` | — | `{ todos, summary: { pendingCount, soonCount, doneCount, nextReminder } }` | 获取执行清单与顶部提醒摘要 |
+| `GET /activities/:id/todos` | — | `{ eventSeq, todos, summary: { pendingCount, soonCount, doneCount, nextReminder } }` | 在同一事务中读取活动序号、执行清单与顶部提醒摘要 |
 | `POST /activities/:id/todos` | `{ title, detail?, dueLabel, dueAtIso?, remindOffset, assigneeName }` | `{ todo, summary }` | 新增待办（空标题拦截 `400 TODO_EMPTY_TITLE`）并广播 `todo.list.synced` |
 | `PATCH /activities/:id/todos/:todoId` | `{ done?, snooze?, title?, dueLabel?, remindOffset?, assigneeName? }` | `{ todo, summary }` | 勾选完成/恢复、延后提醒或修改属性并同步全局计数 |
 | `DELETE /activities/:id/todos/:todoId` | — | `{ deletedId, summary }` | 删除待办并广播最新计数 |
@@ -304,6 +304,7 @@ export interface VoteGroup {
 
 - **连接保活**：服务端每 `25s` 发送心跳转发帧，客户端断线按指数退避重连（`1s → 2s → 4s → 最大 15s`）。
 - **防乱序与断线补拉**：每条广播事件携带房间内严格递增的 `seq`；客户端重连时附带 `sinceSeq`，若序号落后或出现缺口，重新拉取活动快照，并按序重放补拉期间晚于快照的事件。重放不重复计入未读数。
+- **待办清单排序**：客户端按待办快照的 `eventSeq` 和 `todo.list.synced` 的 `seq` 合并清单与摘要。单独刷新待办不推进房间游标。全量补拉时，清单至少要覆盖活动概览的序号，才能提交该概览并继续重放事件。
 - **协商响应排序**：协商全量视图的 `eventSeq` 表示快照覆盖的活动序号。投票、创建提案、表态响应中的 `eventSeq` 与对应投票或提案广播的 `seq` 一致。提案转正使用提案事件的序号，后续版本变更有独立序号。客户端按投票组或提案 ID 比较版本，单项 HTTP 响应不推进整个房间的同步序号。
 
 ### 广播消息格式

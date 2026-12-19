@@ -87,6 +87,13 @@ export interface TodoSummary {
   nextReminder: TodoItem | null;
 }
 
+/** Full todo list and the room sequence covered by this read. */
+export interface TodoSnapshot {
+  eventSeq: number;
+  todos: TodoItem[];
+  summary: TodoSummary;
+}
+
 export interface NegotiationSummary {
   hardConflictCount: number;
   compatibleDiffCount: number;

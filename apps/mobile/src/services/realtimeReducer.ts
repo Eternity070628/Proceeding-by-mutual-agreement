@@ -8,6 +8,7 @@ import {
   type FriendsOverview,
   type GroupOverview,
   type TodoItem,
+  type TodoSnapshot,
   type TodoSummary,
   type UserProfile,
   type VoteGroup,
@@ -30,6 +31,7 @@ export interface AppStoreState {
   // Latest changes per entity since the full snapshot, independent of the WS cursor.
   consensusWrites: Record<string, ConsensusWrite>;
   voteListSeq: number;
+  todoListSeq: number;
   todos: TodoItem[];
   todoSummary: TodoSummary;
   unreadGroupCount: number;
@@ -59,6 +61,7 @@ export const INITIAL_APP_STORE_STATE: AppStoreState = {
   consensus: null,
   consensusWrites: {},
   voteListSeq: 0,
+  todoListSeq: 0,
   todos: [],
   todoSummary: EMPTY_TODO_SUMMARY,
   unreadGroupCount: 0,
@@ -95,6 +98,7 @@ export function clearActiveActivity(state: AppStoreState): AppStoreState {
     consensus: null,
     consensusWrites: {},
     voteListSeq: 0,
+    todoListSeq: 0,
     todos: [],
     todoSummary: EMPTY_TODO_SUMMARY,
     unreadGroupCount: 0,
@@ -108,6 +112,23 @@ export function removeActivity(state: AppStoreState, id: string): AppStoreState 
     ...(state.activeActivityId === id ? clearActiveActivity(state) : state),
     activities: state.activities.filter((item) => item.activity.id !== id),
     inAppReminders: state.inAppReminders.filter((item) => item.activityId !== id),
+  };
+}
+
+/** A todo read covers only the list. Other room events must still reach the reducer. */
+export function applyTodoSnapshot(state: AppStoreState, snapshot: TodoSnapshot): AppStoreState {
+  const { eventSeq, todos, summary } = snapshot;
+  if (!Number.isSafeInteger(eventSeq) || eventSeq < state.todoListSeq) return state;
+  return {
+    ...state,
+    todoListSeq: eventSeq,
+    todos,
+    todoSummary: summary,
+    bellBadgeCount: summary.pendingCount,
+    activities: state.activities.map((item) => item.activity.id === state.activeActivityId
+      ? { ...item, pendingTodoCount: summary.pendingCount }
+      : item),
+    overview: state.overview ? { ...state.overview, todoSummary: summary } : null,
   };
 }
 
@@ -316,26 +337,10 @@ export function applyRealtimeEventToState(
     }
 
     case 'todo.list.synced': {
-      const { todos, summary } = event.payload;
-      const nextActivities = state.activities.map((item) =>
-        item.activity.id === event.activityId
-          ? { ...item, pendingTodoCount: summary.pendingCount }
-          : item,
-      );
-
+      const next = applyTodoSnapshot(state, { ...event.payload, eventSeq: event.seq });
       return {
-        ...state,
-        activities: nextActivities,
-        todos,
-        todoSummary: summary,
-        bellBadgeCount: summary.pendingCount,
-        overview: state.overview
-          ? {
-              ...state.overview,
-              eventSeq: event.seq,
-              todoSummary: summary,
-            }
-          : null,
+        ...next,
+        overview: next.overview ? { ...next.overview, eventSeq: event.seq } : null,
       };
     }
   }

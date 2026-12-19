@@ -31,6 +31,7 @@ import type {
   PublicUserSummary,
   ScheduleBusySlot,
   TodoItem,
+  TodoSnapshot,
   TodoSummary,
   UserPreferenceTag,
   UserProfile,
@@ -346,7 +347,7 @@ export class ApiClient {
     );
   }
 
-  public getTodos(activityId: string): Promise<{ todos: TodoItem[]; summary: TodoSummary }> {
+  public getTodos(activityId: string): Promise<TodoSnapshot> {
     return this.request('GET', `/activities/${encodeURIComponent(activityId)}/todos`);
   }
 

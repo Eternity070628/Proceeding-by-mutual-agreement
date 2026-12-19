@@ -3,7 +3,9 @@ import { afterEach, beforeEach, it, mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { WS_CLOSE_ACTIVITY_DELETED, type ActivityOverview, type VoteWrite } from '@agree-then-go/domain';
 import { createElement, type ReactElement } from 'react';
-import { chat, deferred, listItem, overview, proposal, scheduled, TestSocket, todo, user, voteGroup } from './fixtures/mobile';
+import {
+  chat, deferred, listItem, overview, proposal, scheduled, TestSocket, todo, todoSnapshot, user, voteGroup,
+} from './fixtures/mobile';
 import { apiClient } from '../src/services/apiClient';
 import { appStore } from '../src/services/appStore';
 import { scheduleTodoReminder } from '../src/system/notifications';
@@ -109,7 +111,7 @@ it('never restores stale todos after a live update or switch to another room', a
   TestSocket.latest.event(4, 'todo.list.synced', {
     todos: [], summary: { ...previous.todoSummary, pendingCount: 0 },
   });
-  old.resolve({ todos: previous.todos, summary: previous.todoSummary });
+  old.resolve({ eventSeq: 3, todos: previous.todos, summary: previous.todoSummary });
   await refresh;
   assert.deepEqual(appStore.getState().todos, []);
   assert.equal(appStore.getState().bellBadgeCount, 0);
@@ -120,9 +122,95 @@ it('never restores stale todos after a live update or switch to another room', a
   });
   const second = appStore.refreshTodos('B');
   await appStore.selectActivity('A');
-  late.resolve({ todos: previous.todos, summary: previous.todoSummary });
+  late.resolve({ eventSeq: 5, todos: previous.todos, summary: previous.todoSummary });
   await second;
   assert.equal(appStore.getState().todos[0]?.activityId, 'A');
+});
+
+for (const first of ['standalone', 'room', 'unversioned standalone']) {
+  it(`keeps both todos across overlapping reads (${first} returns first)`, async () => {
+    activities = ['B'];
+    await appStore.refreshActivities(true);
+    const socket = TestSocket.latest;
+    const full = deferred<ReturnType<typeof todoSnapshot>>();
+    const single = deferred<ReturnType<typeof todoSnapshot>>();
+    const latest = todoSnapshot('B', 5, 'one', 'two');
+    mock.method(apiClient, 'getActivityOverview', async () => ({
+      ...overview('B', 5), todoSummary: latest.summary,
+    }));
+    const reads = [full.promise, single.promise];
+    mock.method(apiClient, 'getTodos', async () => {
+      const result = await reads.shift();
+      if (first !== 'unversioned standalone' || !result) return result;
+      return { todos: result.todos, summary: result.summary };
+    });
+    const room = appStore.refreshActiveActivity();
+    await setImmediate();
+    const standalone = appStore.refreshTodos('B');
+    socket.event(4, 'todo.list.synced', todoSnapshot('B', 4, 'one'));
+    if (first !== 'room') {
+      single.resolve(latest);
+      await standalone;
+      if (first === 'unversioned standalone') assert.equal(appStore.getState().todos.length, 1);
+      full.resolve(latest);
+    } else {
+      full.resolve(latest);
+      await room;
+      assert.deepEqual(appStore.getState().todos, latest.todos);
+      single.resolve(latest);
+    }
+    await Promise.all([room, standalone]);
+    const checkTodos = () => {
+      const state = appStore.getState();
+      assert.deepEqual(state.todos, latest.todos);
+      assert.deepEqual(state.todoSummary, latest.summary);
+      assert.deepEqual(state.overview?.todoSummary, latest.summary);
+      assert.equal(state.activities[0]?.pendingTodoCount, 2);
+      assert.equal(state.bellBadgeCount, 2);
+    };
+    assert.equal(appStore.getState().overview?.eventSeq, 5);
+    checkTodos();
+    socket.event(5, 'todo.list.synced', latest);
+    socket.event(6, 'group.message.created', { message: chat(6).messages[0] });
+    assert.equal(appStore.getState().group?.messages.at(-1)?.id, '6');
+    assert.equal(appStore.getState().overview?.eventSeq, 6);
+    checkTodos();
+  });
+}
+
+it('keeps a newer todo read through replay without skipping chat or later todo events', async () => {
+  await appStore.selectActivity('B');
+  const socket = TestSocket.latest;
+  const full = deferred<ReturnType<typeof todoSnapshot>>();
+  const latest = todoSnapshot('B', 6, 'one', 'two');
+  const reads = [full.promise, latest];
+  mock.method(apiClient, 'getTodos', () => reads.shift());
+  const room = appStore.refreshActiveActivity();
+  await setImmediate();
+  await appStore.refreshTodos('B');
+  assert.equal(appStore.getState().overview?.eventSeq, 3);
+  socket.event(4, 'todo.list.synced', todoSnapshot('B', 4, 'one'));
+  assert.deepEqual(appStore.getState().todos, latest.todos);
+  assert.equal(appStore.getState().overview?.eventSeq, 4);
+  full.resolve(todoSnapshot('B', 3, 'old'));
+  await room;
+  assert.deepEqual(appStore.getState().todos, latest.todos);
+  socket.event(5, 'group.message.created', { message: chat(5).messages[0] });
+  assert.equal(appStore.getState().group?.messages.at(-1)?.id, '5');
+  socket.event(6, 'todo.list.synced', latest);
+  socket.event(7, 'todo.list.synced', todoSnapshot('B', 7));
+  assert.deepEqual(appStore.getState().todos, []);
+  assert.equal(appStore.getState().bellBadgeCount, 0);
+});
+
+it('does not advance the room cursor if no todo read covers the overview', async () => {
+  await appStore.selectActivity('B');
+  mock.method(apiClient, 'getActivityOverview', async () => overview('B', 5));
+  mock.method(apiClient, 'getTodos', async () => todoSnapshot('B', 4, 'one'));
+  await assert.rejects(appStore.refreshActiveActivity(), /待办清单落后/);
+  assert.equal(appStore.getState().overview?.eventSeq, 3);
+  TestSocket.latest.event(4, 'group.message.created', { message: chat(4).messages[0] });
+  assert.equal(appStore.getState().group?.messages.at(-1)?.id, '4');
 });
 
 it('recovers the gap from 3 to 6 even when 7 arrives before the snapshot returns', async () => {

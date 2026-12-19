@@ -7,8 +7,6 @@ import {
   type ConsensusWrite,
   type FriendsOverview,
   type GroupOverview,
-  type TodoItem,
-  type TodoSummary,
   type UserProfile,
 } from '@agree-then-go/domain';
 import {
@@ -20,6 +18,7 @@ import { ApiClientError, apiClient } from './apiClient';
 import {
   applyConsensusWrite,
   applyRealtimeEventToState,
+  applyTodoSnapshot,
   clearActiveActivity,
   removeActivity,
   INITIAL_APP_STORE_STATE,
@@ -38,7 +37,6 @@ class AppStore {
   private selection = 0;
   private listRequest = 0;
   private snapshotEvents: AnyRealtimeEvent[] | null = null;
-  private todoRequest = 0;
   private readonly wsManager: RealtimeRoomManager;
 
   constructor() {
@@ -256,7 +254,6 @@ class AppStore {
     // The buffer also identifies the current request. Superseded reads cannot publish.
     const events: AnyRealtimeEvent[] = [];
     this.snapshotEvents = events;
-    const todoRequest = ++this.todoRequest;
     const current = this.activityGuard(activityId);
     const valid = () => current() && this.snapshotEvents === events;
     const startSeq = this.wsManager.getLastSeq();
@@ -307,28 +304,29 @@ class AppStore {
       voteGroups: consensus.voteGroups.map((vg) => normalizeVoteGroupForViewer(vg, viewerId)),
     };
 
-    const { todos, summary } = todoRequest === this.todoRequest ? todoRes : {
-      todos: this.state.todos,
-      summary: this.state.todoSummary,
-    };
+    // Older servers omit eventSeq. This read started after the overview, so it
+    // covers at least that baseline, even if another todo request is pending.
+    const withTodos = applyTodoSnapshot(this.state, {
+      ...todoRes, eventSeq: todoRes.eventSeq ?? overview.eventSeq,
+    });
+    if (withTodos.todoListSeq < overview.eventSeq) {
+      throw new Error('待办清单落后于活动快照，请刷新重试');
+    }
     let next: AppStoreState = {
-      ...this.state,
+      ...withTodos,
       consensusWrites: {},
       voteListSeq: consensus.eventSeq,
-      activities: this.state.activities.map((item) => item.activity.id === activityId ? {
+      activities: withTodos.activities.map((item) => item.activity.id === activityId ? {
         ...item,
         activity: normalizedOverview.activity,
         budgetSummary: normalizedOverview.budgetSummary,
         activeVersionLabel: overview.activeCommit.versionLabel,
         activeShortHash: overview.activeCommit.shortHash,
-        pendingTodoCount: summary.pendingCount,
+        pendingTodoCount: withTodos.todoSummary.pendingCount,
       } : item),
-      overview: { ...normalizedOverview, todoSummary: summary },
+      overview: { ...normalizedOverview, todoSummary: withTodos.todoSummary },
       group,
       consensus: normalizedConsensus,
-      todos,
-      todoSummary: summary,
-      bellBadgeCount: summary.pendingCount,
     };
     // The manager has already checked room identity and monotonic delivery.
     // Only replay the suffix missing from the snapshot, without double-counting unread events.
@@ -351,31 +349,15 @@ class AppStore {
   public async refreshTodos(activityId: string): Promise<void> {
     const current = this.activityGuard(activityId);
     if (!current()) return;
-    const request = ++this.todoRequest;
-    const previous = this.state.todos;
-    const { todos, summary } = await apiClient.getTodos(activityId);
-    if (current() && request === this.todoRequest && previous === this.state.todos) {
-      this.applyTodosSnapshot(todos, summary);
-    }
-  }
-
-  private applyTodosSnapshot(todos: TodoItem[], summary: TodoSummary): void {
-    const activeId = this.state.activeActivityId;
-    const nextActivities = activeId
-      ? this.state.activities.map((item) =>
-          item.activity.id === activeId
-            ? { ...item, pendingTodoCount: summary.pendingCount }
-            : item,
-        )
-      : this.state.activities;
-
-    this.setState({
-      activities: nextActivities,
-      todos,
-      todoSummary: summary,
-      bellBadgeCount: summary.pendingCount,
-      overview: this.state.overview ? { ...this.state.overview, todoSummary: summary } : null,
+    const previous = this.state;
+    const snapshot = await apiClient.getTodos(activityId);
+    if (!current()) return;
+    // Unversioned responses cannot supersede a concurrent update.
+    if (snapshot.eventSeq === undefined && previous.todos !== this.state.todos) return;
+    const next = applyTodoSnapshot(this.state, {
+      ...snapshot, eventSeq: snapshot.eventSeq ?? previous.todoListSeq,
     });
+    if (next !== this.state) this.setState(next);
   }
 
   public applyGroupPatch(patch: Partial<GroupOverview>): void {
