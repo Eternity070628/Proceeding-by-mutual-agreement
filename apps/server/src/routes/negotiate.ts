@@ -39,6 +39,7 @@ const voteBodySchema = z.object({
 });
 
 const createProposalBodySchema = z.object({
+  baseCommitId: z.string().min(1).optional(),
   title: z.string().trim().min(1, '请输入提案标题').max(80),
   summary: z.string().trim().min(1, '请输入提案说明').max(400),
   snapshotPatch: planSnapshotPatchSchema,
@@ -197,11 +198,17 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const params = request.params as { id: string };
     const body = createProposalBodySchema.parse(request.body);
-    const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
 
     const nowIso = new Date().toISOString();
 
     const { proposal, seq } = runInTransaction(ctx.db, () => {
+      const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
+      if (!activity.activeCommitId) {
+        throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '当前活动缺少可供提案使用的基准版本');
+      }
+      if (body.baseCommitId && body.baseCommitId !== activity.activeCommitId) {
+        throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '当前方案已变更，请刷新后重新确认提案内容');
+      }
       const members = listActivityMembers(ctx.db, activity.id);
       const requiredMemberIds = members.map((m) => m.userId);
       const proposalId = generateId('prp');
@@ -210,9 +217,10 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         .prepare(
           `INSERT INTO pending_proposals (
             id, activity_id, title, summary, proposed_patch_json,
+            target_branch, base_commit_id,
             approver_ids_json, rejected_ids_json, required_member_ids_json,
             status, merged_commit_id, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, '[]', '[]', ?, 'pending', NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', '[]', ?, 'pending', NULL, ?, ?, ?)`,
         )
         .run(
           proposalId,
@@ -220,6 +228,8 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
           body.title,
           body.summary,
           JSON.stringify(body.snapshotPatch),
+          activity.activeBranch,
+          activity.activeCommitId,
           JSON.stringify(requiredMemberIds),
           authUser.id,
           nowIso,
@@ -236,7 +246,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       return { proposal: mapRowToPendingProposal(row), seq: nextSeq };
     });
 
-    ctx.hub.broadcast(activity.id, seq, 'consensus.proposal.updated', authUser.id, { proposal });
+    ctx.hub.broadcast(params.id, seq, 'consensus.proposal.updated', authUser.id, { proposal });
     return sendOk(reply, { proposal, eventSeq: seq }, undefined, 201);
   });
 
@@ -244,11 +254,11 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const params = request.params as { id: string; pid: string };
     const body = respondProposalBodySchema.parse(request.body);
-    const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
 
     const nowIso = new Date().toISOString();
 
     const outcome = runInTransaction(ctx.db, () => {
+      const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
       const row = ctx.db
         .prepare('SELECT * FROM pending_proposals WHERE id = ? AND activity_id = ?')
         .get(params.pid, activity.id) as PendingProposalRow | undefined;
@@ -258,6 +268,18 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       }
 
       const currentProposal = mapRowToPendingProposal(row);
+      if (body.decision === 'approve' && currentProposal.status === 'pending') {
+        if (!currentProposal.targetBranch || !currentProposal.baseCommitId) {
+          throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '旧提案缺少基准版本，请重新发起提案');
+        }
+        if (currentProposal.targetBranch !== activity.activeBranch) {
+          throw new AppError(409, 'PROPOSAL_UNCONFIRMED',
+            `请切回 ${currentProposal.targetBranch} 分支后再确认此提案`);
+        }
+        if (currentProposal.baseCommitId !== activity.activeCommitId) {
+          throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '方案版本已变更，请基于最新版本重新发起提案');
+        }
+      }
       const { proposal: updatedProposal, readyToMerge } = applyProposalResponse(
         {
           ...currentProposal,
@@ -403,13 +425,13 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       };
     });
 
-    ctx.hub.broadcast(activity.id, outcome.propSeq, 'consensus.proposal.updated', authUser.id, {
+    ctx.hub.broadcast(params.id, outcome.propSeq, 'consensus.proposal.updated', authUser.id, {
       proposal: outcome.proposal,
       ...(outcome.mergedCommit ? { mergedCommit: outcome.mergedCommit } : {}),
     });
 
     if (outcome.mergedCommit && outcome.budgetSummary && outcome.versionSeq !== undefined) {
-      ctx.hub.broadcast(activity.id, outcome.versionSeq, 'version.active.changed', authUser.id, {
+      ctx.hub.broadcast(params.id, outcome.versionSeq, 'version.active.changed', authUser.id, {
         activeBranch: outcome.activeBranch,
         activeCommit: outcome.mergedCommit,
         latestMainCommitId: outcome.latestMainCommitId,

@@ -10,7 +10,7 @@ import {
 import type { ServerContext } from '../context';
 import { requireActivityMember, requireActivityOwner, requireAuth } from '../auth/guards';
 import { queryAll, queryOne, runInTransaction } from '../db/database';
-import { computeNegotiationSummary } from '../db/consensusQueries';
+import { computeNegotiationSummary, loadLatestGroupIntake } from '../db/consensusQueries';
 import {
   computeTodoSummary,
   extractInviteCode,
@@ -71,21 +71,38 @@ function addActivityMember(ctx: ServerContext, activityId: string, userId: strin
     const members = listActivityMembers(ctx.db, activityId);
     const member = members.find((m) => m.userId === userId)!;
     const seq = incrementActivityEventSeq(ctx.db, activityId);
+    const requiredIds = JSON.stringify(members.map((m) => m.userId));
+    const updated = ctx.db.prepare(
+      `UPDATE group_intakes SET required_member_ids_json = ?, updated_at = ?
+       WHERE status = 'active' AND id = (
+         SELECT id FROM group_intakes WHERE activity_id = ?
+         ORDER BY created_at DESC, rowid DESC LIMIT 1
+       )`,
+    ).run(requiredIds, now, activityId);
+    const intake = updated.changes ? {
+      groupIntake: loadLatestGroupIntake(ctx.db, activityId)!,
+      seq: incrementActivityEventSeq(ctx.db, activityId),
+    } : null;
     const proposals = queryAll<PendingProposalRow>(
       ctx.db,
       `UPDATE pending_proposals SET required_member_ids_json = ?, updated_at = ?
        WHERE activity_id = ? AND status = 'pending' RETURNING *`,
-      JSON.stringify(members.map((m) => m.userId)),
+      requiredIds,
       now,
       activityId,
     ).map((row) => ({
       proposal: mapRowToPendingProposal(row),
       seq: incrementActivityEventSeq(ctx.db, activityId),
     }));
-    return { member, seq, proposals };
+    return { member, seq, intake, proposals };
   });
 
   ctx.hub.broadcast(activityId, result.seq, 'group.member.joined', actorId, { member: result.member });
+  if (result.intake) {
+    ctx.hub.broadcast(activityId, result.intake.seq, 'group.intake.updated', actorId, {
+      groupIntake: result.intake.groupIntake,
+    });
+  }
   for (const { seq, proposal } of result.proposals) {
     ctx.hub.broadcast(activityId, seq, 'consensus.proposal.updated', actorId, { proposal });
   }

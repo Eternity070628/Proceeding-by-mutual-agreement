@@ -247,6 +247,8 @@ export interface PendingProposalRow {
   title: string;
   summary: string;
   proposed_patch_json: string;
+  target_branch: string | null;
+  base_commit_id: string | null;
   approver_ids_json: string;
   rejected_ids_json: string;
   required_member_ids_json: string;
@@ -266,6 +268,9 @@ export function mapRowToPendingProposal(row: PendingProposalRow): PendingProposa
     title: row.title,
     summary: row.summary,
     proposedPatch: parseJsonWithSchema(row.proposed_patch_json, planSnapshotPatchSchema, {}),
+    targetBranch: row.target_branch === 'main' || row.target_branch === 'plan-b'
+      ? row.target_branch : null,
+    baseCommitId: row.base_commit_id,
     approverIds: parseJsonWithSchema(row.approver_ids_json, stringArraySchema, []),
     rejectedIds: parseJsonWithSchema(row.rejected_ids_json, stringArraySchema, []),
     requiredMemberIds: parseJsonWithSchema(row.required_member_ids_json, stringArraySchema, []),

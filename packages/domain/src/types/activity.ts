@@ -114,10 +114,18 @@ export interface ActivityOverview {
 }
 
 export interface GroupOverview {
+  eventSeq: number;
   members: ActivityMember[];
   messages: GroupMessage[];
   groupIntake: GroupIntakeState | null;
   conflicts: ConflictItem[];
+}
+
+/** Sequence of the intake broadcast, independent of the later conflicts event. */
+export interface GroupIntakeWrite {
+  eventSeq: number;
+  groupIntake: GroupIntakeState;
+  conflicts?: ConflictItem[];
 }
 
 export interface VoteWrite {

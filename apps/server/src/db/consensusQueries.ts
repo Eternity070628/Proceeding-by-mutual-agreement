@@ -126,7 +126,7 @@ export function loadLatestGroupIntake(
 ): GroupIntakeState | null {
   const intakeRow = db
     .prepare(
-      'SELECT * FROM group_intakes WHERE activity_id = ? ORDER BY created_at DESC LIMIT 1',
+      'SELECT * FROM group_intakes WHERE activity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
     )
     .get(activityId) as
     | {

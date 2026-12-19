@@ -111,6 +111,8 @@ export const FIXTURE_VOTE_DEF: VoteGroupDefinition = {
 export const FIXTURE_PROPOSAL: PendingProposal = {
   id: 'prp_1',
   activityId: 'act_1',
+  targetBranch: 'main',
+  baseCommitId: 'commit-1',
   title: '调整午餐预算并增加下午茶站点',
   summary: '把午餐预算微调为 65 元，并加入室内咖啡馆休息',
   proposedPatch: {

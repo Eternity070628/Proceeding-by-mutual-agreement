@@ -1,7 +1,7 @@
 import Module from 'node:module';
 import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
 import type {
-  ActivityListItem, ActivityOverview, PendingProposal, TodoItem, UserProfile, VoteGroup,
+  ActivityListItem, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
 } from '@agree-then-go/domain';
 
 function stub(name: string, exports: object) {
@@ -50,6 +50,7 @@ Object.assign(globalThis, { WebSocket: TestSocket });
 export const user = { id: 'alice', privacySettings: { enableLocalNotifications: true } } as UserProfile;
 const createdAt = '2026-01-01T00:00:00.000Z';
 export const proposal: PendingProposal = {
+  targetBranch: 'main', baseCommitId: 'commit-B',
   id: 'proposal', activityId: 'B', status: 'pending', approverIds: [], updatedAt: createdAt,
   title: '提案', summary: '调整预算', proposedPatch: { budgetCap: 300 }, rejectedIds: [],
   requiredMemberIds: [user.id, 'peer'], mergedCommitId: null, createdBy: user.id, createdAt,
@@ -67,6 +68,14 @@ export function voteGroup(voterIds: string[], id = 'group'): VoteGroup {
 
 export function chat(...seqs: number[]) {
   return { messages: seqs.map((seq) => ({ id: String(seq), activityId: 'B' })) };
+}
+
+export function intake(completedMemberIds: string[]): GroupIntakeState {
+  return {
+    id: 'round', activityId: 'B', questions: [], completedMemberIds,
+    status: completedMemberIds.length === 2 ? 'completed' : 'active',
+    requiredMemberIds: [user.id, 'peer'], createdAt, updatedAt: createdAt,
+  };
 }
 
 export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {

@@ -6,6 +6,7 @@ import {
   type ConsensusOverview,
   type ConsensusWrite,
   type FriendsOverview,
+  type GroupIntakeWrite,
   type GroupOverview,
   type TodoItem,
   type TodoSnapshot,
@@ -27,6 +28,7 @@ export interface AppStoreState {
   activeActivityId: string | null;
   overview: ActivityOverview | null;
   group: GroupOverview | null;
+  intakeSeq: number;
   consensus: ConsensusOverview | null;
   // Latest changes per entity since the full snapshot, independent of the WS cursor.
   consensusWrites: Record<string, ConsensusWrite>;
@@ -58,6 +60,7 @@ export const INITIAL_APP_STORE_STATE: AppStoreState = {
   activeActivityId: null,
   overview: null,
   group: null,
+  intakeSeq: 0,
   consensus: null,
   consensusWrites: {},
   voteListSeq: 0,
@@ -95,6 +98,7 @@ export function clearActiveActivity(state: AppStoreState): AppStoreState {
     activeActivityId: null,
     overview: null,
     group: null,
+    intakeSeq: 0,
     consensus: null,
     consensusWrites: {},
     voteListSeq: 0,
@@ -112,6 +116,17 @@ export function removeActivity(state: AppStoreState, id: string): AppStoreState 
     ...(state.activeActivityId === id ? clearActiveActivity(state) : state),
     activities: state.activities.filter((item) => item.activity.id !== id),
     inAppReminders: state.inAppReminders.filter((item) => item.activityId !== id),
+  };
+}
+
+/** A start or answer response may arrive after the next member has already answered. */
+export function applyIntakeWrite(state: AppStoreState, write: GroupIntakeWrite): AppStoreState {
+  if (!state.group || write.groupIntake.activityId !== state.activeActivityId ||
+      !Number.isSafeInteger(write.eventSeq) || write.eventSeq <= state.intakeSeq) return state;
+  return {
+    ...state,
+    intakeSeq: write.eventSeq,
+    group: { ...state.group, groupIntake: write.groupIntake },
   };
 }
 
@@ -227,10 +242,10 @@ export function applyRealtimeEventToState(
     }
 
     case 'group.intake.updated': {
+      const next = applyIntakeWrite(state, { ...event.payload, eventSeq: event.seq });
       return {
-        ...state,
+        ...next,
         overview: state.overview ? { ...state.overview, eventSeq: event.seq } : null,
-        group: state.group ? { ...state.group, groupIntake: event.payload.groupIntake } : null,
       };
     }
 

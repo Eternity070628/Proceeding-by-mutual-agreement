@@ -40,6 +40,7 @@ export interface ConsensusFeatureState {
 
 export function useConsensusFeature(): ConsensusFeatureState {
   const activityId = useAppStore((s) => s.activeActivityId);
+  const baseCommitId = useAppStore((s) => s.overview?.activeCommit.id);
   const consensus = useAppStore((s) => s.consensus);
 
   const [submittingVoteGroupId, setSubmittingVoteGroupId] = useState<string | null>(null);
@@ -92,8 +93,8 @@ export function useConsensusFeature(): ConsensusFeatureState {
       summary: string;
       snapshotPatch: PlanSnapshotPatch;
     }): Promise<boolean> => {
-      if (!activityId) {
-        setError('请先选择一个活动');
+      if (!activityId || !baseCommitId) {
+        setError('请先加载活动方案');
         return false;
       }
       if (!input.title.trim() || !input.summary.trim()) {
@@ -105,6 +106,7 @@ export function useConsensusFeature(): ConsensusFeatureState {
       try {
         const current = appStore.activityGuard(activityId);
         const result = await apiClient.createProposal(activityId, {
+          baseCommitId,
           title: input.title.trim(),
           summary: input.summary.trim(),
           snapshotPatch: input.snapshotPatch,
@@ -117,7 +119,7 @@ export function useConsensusFeature(): ConsensusFeatureState {
         return false;
       }
     },
-    [activityId],
+    [activityId, baseCommitId],
   );
 
   const respondProposal = useCallback(

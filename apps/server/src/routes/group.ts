@@ -71,6 +71,7 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
       }>;
 
     const payload: GroupOverview = {
+      eventSeq: activity.eventSeq,
       members,
       messages: msgRows.map(mapRowToGroupMessage),
       groupIntake: loadLatestGroupIntake(ctx.db, activity.id),
@@ -161,7 +162,7 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
     });
 
     ctx.hub.broadcast(activity.id, seq, 'group.intake.updated', authUser.id, { groupIntake });
-    return sendOk(reply, { groupIntake }, undefined, 201);
+    return sendOk(reply, { groupIntake, eventSeq: seq }, undefined, 201);
   });
 
   app.post('/api/v1/activities/:id/group/intake/answer', async (request, reply) => {
@@ -176,7 +177,7 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
     const outcome = runInTransaction(ctx.db, () => {
       const intakeRow = ctx.db
         .prepare(
-          'SELECT * FROM group_intakes WHERE activity_id = ? ORDER BY created_at DESC LIMIT 1',
+          'SELECT * FROM group_intakes WHERE activity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
         )
         .get(activity.id) as
         | {
@@ -189,6 +190,9 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
 
       if (!intakeRow) {
         throw new AppError(404, 'RESOURCE_NOT_FOUND', '当前活动尚未发起群内协同问答');
+      }
+      if (intakeRow.status !== 'active') {
+        throw new AppError(409, 'VALIDATION_ERROR', '本轮问答已结束，请发起新一轮问答');
       }
 
       const questions = parseJsonWithSchema(
@@ -368,6 +372,7 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
     }
 
     return sendOk(reply, {
+      eventSeq: outcome.intakeSeq,
       groupIntake: outcome.groupIntake,
       ...(outcome.conflicts ? { conflicts: outcome.conflicts } : {}),
     });

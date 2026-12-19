@@ -134,6 +134,9 @@ export type PendingProposalStatus = 'pending' | 'merged' | 'rejected';
 export interface PendingProposal {
   id: string;
   activityId: string;
+  /** Null only for records created before proposals tracked their base. */
+  targetBranch: PlanBranchName | null;
+  baseCommitId: string | null;
   title: string;
   summary: string;
   proposedPatch: PlanSnapshotPatch;

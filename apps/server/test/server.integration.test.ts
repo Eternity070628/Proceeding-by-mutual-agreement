@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import { once } from 'node:events';
-import { WS_CLOSE_ACTIVITY_DELETED } from '@agree-then-go/domain';
+import { createGroupIntakeQuestions, WS_CLOSE_ACTIVITY_DELETED } from '@agree-then-go/domain';
 import type {
   Activity,
   ActivityListItem,
@@ -845,11 +845,21 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     });
     assert.equal((await toggle(true)).status, 200);
     const proposals = path + '/consensus/proposals';
+    const stale = await harness.requestJson('POST', proposals, {
+      token: alice.token,
+      body: {
+        title: '主干预算', summary: '调整预算', snapshotPatch: { budgetCap: 250 },
+        baseCommitId: created.payload.data.activity.activeCommitId,
+      },
+    });
+    assert.equal(stale.status, 409);
     const createdProposal = await harness.requestJson<{ proposal: PendingProposal }>('POST', proposals, {
       token: alice.token,
       body: { title: '雨备预算', summary: '调整预算', snapshotPatch: { budgetCap: 300 } },
     });
     assert.ok(createdProposal.payload.ok);
+    assert.equal(createdProposal.payload.data.proposal.targetBranch, 'plan-b');
+    assert.ok(createdProposal.payload.data.proposal.baseCommitId);
     const pid = createdProposal.payload.data.proposal.id;
     const approve = async (token: string) => {
       const res = await harness.requestJson<{ proposal: PendingProposal }>(
@@ -875,6 +885,18 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       harness.built.ctx.db.prepare('UPDATE pending_proposals SET required_member_ids_json = ? WHERE id = ?')
         .run(JSON.stringify([alice.user.id, charlie.user.id]), pid);
       assert.equal((await approve(charlie.token)).status, 'pending');
+      assert.equal((await toggle(false)).status, 200);
+      const wrongBranch = await harness.requestJson('POST', proposals + '/' + pid + '/respond', {
+        token: bob.token, body: { decision: 'approve' },
+      });
+      assert.equal(wrongBranch.status, 409);
+      const main = await harness.requestJson<ActivityOverview>('GET', path + '/overview', {
+        token: alice.token,
+      });
+      assert.ok(main.payload.ok);
+      assert.equal(main.payload.data.activeCommit.snapshot.budgetCap, 200);
+      assert.equal(main.payload.data.negotiationSummary.pendingProposalCount, 1);
+      assert.equal((await toggle(true)).status, 200);
       assert.equal((await approve(bob.token)).status, 'merged');
     } finally {
       await owner.close();
@@ -904,6 +926,114 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       await peer.close();
     }
   });
+  it('rejects approvals on superseded or unknown bases but allows retiring stale proposals', async () => {
+    const created = await harness.requestJson<{ activity: Activity }>('POST', '/api/v1/activities', {
+      token: alice.token,
+      body: { title: '版本检查', category: 'outing', dateLabel: '周日', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const { id, activeCommitId } = created.payload.data.activity;
+    const path = '/api/v1/activities/' + id + '/consensus/proposals';
+    const create = async (budgetCap: number) => {
+      const res = await harness.requestJson<{ proposal: PendingProposal }>('POST', path, {
+        token: alice.token,
+        body: { title: '预算', summary: '调整上限', snapshotPatch: { budgetCap }, baseCommitId: activeCommitId },
+      });
+      assert.ok(res.payload.ok);
+      return res.payload.data.proposal.id;
+    };
+    const respond = (pid: string, decision: 'approve' | 'reject') =>
+      harness.requestJson('POST', path + '/' + pid + '/respond', {
+        token: alice.token, body: { decision },
+      });
+    const first = await create(190);
+    const second = await create(210);
+    const legacy = await create(220);
+    harness.built.ctx.db.prepare(
+      'UPDATE pending_proposals SET base_commit_id = NULL, target_branch = NULL WHERE id = ?',
+    ).run(legacy);
+    assert.equal((await respond(legacy, 'approve')).status, 409);
+    assert.equal((await respond(first, 'approve')).status, 200);
+    assert.equal((await respond(second, 'approve')).status, 409);
+    assert.equal((await respond(second, 'reject')).status, 200);
+    assert.equal((await respond(legacy, 'reject')).status, 200);
+    const read = await harness.requestJson<ActivityOverview>('GET', '/api/v1/activities/' + id + '/overview', {
+      token: alice.token,
+    });
+    assert.ok(read.payload.ok);
+    assert.equal(read.payload.data.activeCommit.snapshot.budgetCap, 190);
+    assert.equal(read.payload.data.negotiationSummary.pendingProposalCount, 0);
+  });
+
+  it('locks completed intake rounds and preserves ballots when a new member joins', async () => {
+    const base = '/api/v1/activities';
+    const created = await harness.requestJson<{ activity: Activity }>('POST', base, {
+      token: alice.token,
+      body: { title: '问答锁定', category: 'outing', dateLabel: '周六', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const { id, inviteCode } = created.payload.data.activity;
+    const path = base + '/' + id;
+    const join = (token: string) => harness.requestJson('POST', base + '/join', {
+      token, body: { inviteCode },
+    });
+    const question = createGroupIntakeQuestions('outing')[0]!;
+    const start = await harness.requestJson<{ eventSeq: number }>(
+      'POST', path + '/group/intake/start', {
+        token: alice.token, body: { questions: [question] },
+      },
+    );
+    assert.ok(start.payload.ok);
+    const owner = await harness.connectWs({ token: alice.token, activityId: id });
+    try {
+      assert.equal((await join(bob.token)).status, 201);
+      const frame = await owner.waitForFrame((f) =>
+        f.type === 'event' && f.event.type === 'group.intake.updated');
+      assert.ok(frame.type === 'event' && frame.event.type === 'group.intake.updated');
+      const read = await harness.requestJson<GroupOverview>('GET', path + '/group', {
+        token: bob.token,
+      });
+      assert.ok(read.payload.ok);
+      assert.equal(read.payload.data.eventSeq, frame.event.seq);
+      assert.deepEqual(read.payload.data.groupIntake, frame.event.payload.groupIntake);
+      assert.ok(frame.event.payload.groupIntake.requiredMemberIds.includes(bob.user.id));
+    } finally {
+      await owner.close();
+    }
+    const answer = (token: string, index: number) => harness.requestJson<{
+      eventSeq: number; groupIntake: GroupIntakeState;
+    }>('POST', path + '/group/intake/answer', {
+      token, body: { questionKey: question.key, selectedOptions: [question.options[index]] },
+    });
+    const first = await answer(alice.token, 0);
+    assert.ok(first.payload.ok);
+    assert.equal(first.payload.data.groupIntake.status, 'active');
+    const last = await answer(bob.token, 1);
+    assert.ok(last.payload.ok);
+    assert.equal(last.payload.data.groupIntake.status, 'completed');
+    assert.ok(last.payload.data.eventSeq > first.payload.data.eventSeq);
+    assert.ok(first.payload.data.eventSeq > start.payload.data.eventSeq);
+    const getVotes = async () => {
+      const read = await harness.requestJson<ConsensusOverview>('GET', path + '/consensus', {
+        token: alice.token,
+      });
+      assert.ok(read.payload.ok);
+      return read.payload.data;
+    };
+    const before = await getVotes();
+    assert.equal(before.eventSeq, last.payload.data.eventSeq + 1);
+    const group = before.voteGroups[0]!;
+    const vote = await harness.requestJson('POST', path + '/consensus/vote', {
+      token: alice.token, body: { voteGroupId: group.id, optionId: group.options[0]!.id },
+    });
+    assert.equal(vote.status, 200);
+    assert.equal((await join(charlie.token)).status, 201);
+    const voted = await getVotes();
+    assert.equal(voted.voteGroups[0]?.totalVotes, 1);
+    assert.equal((await answer(charlie.token, 0)).status, 409);
+    assert.deepEqual(await getVotes(), voted);
+  });
+
   it('matches proposal HTTP sequence numbers to broadcasts, including the separate merge event', async () => {
     const base = '/api/v1/activities';
     const created = await harness.requestJson<{ activity: Activity }>('POST', base, {

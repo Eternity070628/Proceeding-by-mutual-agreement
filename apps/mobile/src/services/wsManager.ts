@@ -14,7 +14,8 @@ export interface RealtimeRoomCallbacks {
   onStateChange?: (state: WsConnectionState) => void;
   onEvent?: (event: AnyRealtimeEvent) => void;
   onActivityDeleted?: (activityId: string) => void;
-  onResyncRequired?: (activityId: string, currentSeq: number) => void;
+  onResyncRequired?: (activityId: string, currentSeq: number) => Promise<void> | void;
+  onResyncFailed?: (activityId: string) => void;
 }
 
 const BASE_BACKOFF_MS = 1_000;
@@ -33,7 +34,12 @@ export class RealtimeRoomManager {
 
   private token: string | null = null;
   private activityId: string | null = null;
+  // Only a contiguous prefix or an installed snapshot is safe for sinceSeq.
   private lastSeq = 0;
+  private receivedSeq = 0;
+  private recoveryTarget = 0;
+  private recoveryAttempt = 0;
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly callbacks: RealtimeRoomCallbacks;
 
@@ -49,10 +55,15 @@ export class RealtimeRoomManager {
     return this.lastSeq;
   }
 
+  public getReceivedSeq(): number {
+    return this.receivedSeq;
+  }
+
+  /** Confirm only a snapshot that covers all events received up to publication. */
   public updateSeq(seq: number): void {
-    if (Number.isFinite(seq) && seq > this.lastSeq) {
-      this.lastSeq = seq;
-    }
+    if (!Number.isSafeInteger(seq) || seq < this.receivedSeq) return;
+    this.receivedSeq = this.lastSeq = seq;
+    this.clearRecovery();
   }
 
   public connect(token: string, activityId: string, sinceSeq = 0): void {
@@ -71,7 +82,7 @@ export class RealtimeRoomManager {
     this.manualDisconnect = false;
     this.token = token;
     this.activityId = activityId;
-    this.lastSeq = Math.max(0, Math.floor(sinceSeq));
+    this.receivedSeq = this.lastSeq = Math.max(0, Math.floor(sinceSeq));
     this.retryAttempt = 0;
     this.openSocket();
   }
@@ -80,7 +91,8 @@ export class RealtimeRoomManager {
     this.manualDisconnect = true;
     this.token = null;
     this.activityId = null;
-    this.lastSeq = 0;
+    this.receivedSeq = this.lastSeq = 0;
+    this.clearRecovery();
     this.clearReconnectTimer();
     if (this.socket) {
       try {
@@ -120,6 +132,7 @@ export class RealtimeRoomManager {
     ws.onclose = (closeEvent) => {
       if (this.socket !== ws) return;
       this.socket = null;
+      this.clearRecovery();
       if (closeEvent.code === WS_CLOSE_ACTIVITY_DELETED && this.activityId) {
         const id = this.activityId;
         this.disconnect();
@@ -158,27 +171,22 @@ export class RealtimeRoomManager {
 
     if ('activityId' in frame && frame.activityId !== this.activityId) return;
 
-    if (frame.type === 'connected') {
-      if (frame.needsResync && this.activityId) {
-        this.callbacks.onResyncRequired?.(this.activityId, frame.currentSeq);
-      } else {
-        this.updateSeq(frame.currentSeq);
-      }
-      return;
-    }
-
-    if (frame.type === 'resync_required') {
-      this.callbacks.onResyncRequired?.(frame.activityId, frame.currentSeq);
+    if (frame.type === 'connected' || frame.type === 'resync_required') {
+      // A handshake is a high-water mark, never proof that the local data covers it.
+      if (!Number.isSafeInteger(frame.currentSeq)) return;
+      this.receivedSeq = Math.max(this.receivedSeq, frame.currentSeq);
+      if (this.receivedSeq > this.lastSeq) void this.recover(this.receivedSeq);
       return;
     }
 
     if (frame.type === 'event') {
       const { event } = frame;
-      if (event.activityId !== this.activityId || event.seq <= this.lastSeq) {
+      if (event.activityId !== this.activityId || event.seq <= this.receivedSeq) {
         return;
       }
-      const hadGap = this.lastSeq > 0 && event.seq > this.lastSeq + 1;
-      this.lastSeq = event.seq;
+      const hadGap = event.seq > this.receivedSeq + 1;
+      if (!hadGap && this.lastSeq === this.receivedSeq) this.lastSeq = event.seq;
+      this.receivedSeq = event.seq;
       this.callbacks.onEvent?.(event);
 
       if (event.type === 'activity.deleted') {
@@ -186,9 +194,43 @@ export class RealtimeRoomManager {
         return;
       }
       if (hadGap) {
-        this.callbacks.onResyncRequired?.(event.activityId, event.seq);
+        void this.recover(event.seq);
       }
     }
+  }
+
+  private async recover(target: number): Promise<void> {
+    const socket = this.socket;
+    const activityId = this.activityId;
+    const refresh = this.callbacks.onResyncRequired;
+    if (!socket || !activityId || !refresh || target <= this.lastSeq ||
+        target <= this.recoveryTarget) return;
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    this.recoveryTarget = target;
+    // A second gap supersedes a read whose replay buffer may itself be incomplete.
+    try {
+      await refresh(activityId, target);
+    } catch {
+      if (socket === this.socket && this.recoveryTarget === target) {
+        this.callbacks.onResyncFailed?.(activityId);
+      }
+    }
+    if (socket !== this.socket || this.recoveryTarget !== target) return;
+    // A successful snapshot calls connect() and clears recovery. Retry failed,
+    // stale or superseded reads while this socket still has an uncovered gap.
+    const delay = Math.min(BASE_BACKOFF_MS * 2 ** this.recoveryAttempt++, MAX_BACKOFF_MS);
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null;
+      this.recoveryTarget = 0;
+      void this.recover(this.receivedSeq);
+    }, delay);
+  }
+
+  private clearRecovery(): void {
+    if (this.recoveryTimer) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = null;
+    this.recoveryTarget = 0;
+    this.recoveryAttempt = 0;
   }
 
   private scheduleReconnect(): void {

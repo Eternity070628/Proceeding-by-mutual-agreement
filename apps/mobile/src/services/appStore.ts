@@ -6,17 +6,20 @@ import {
   type ConsensusOverview,
   type ConsensusWrite,
   type FriendsOverview,
+  type GroupIntakeWrite,
   type GroupOverview,
   type UserProfile,
 } from '@agree-then-go/domain';
 import {
   cancelTodoReminders,
+  pruneTodoReminders,
   subscribeInAppReminders,
   type InAppReminderEvent,
 } from '../system/notifications';
 import { ApiClientError, apiClient } from './apiClient';
 import {
   applyConsensusWrite,
+  applyIntakeWrite,
   applyRealtimeEventToState,
   applyTodoSnapshot,
   clearActiveActivity,
@@ -29,6 +32,7 @@ import { tokenStorage } from './tokenStorage';
 import { RealtimeRoomManager } from './wsManager';
 
 type Listener = () => void;
+const SYNC_ERROR = '活动同步失败，正在重试';
 
 class AppStore {
   private state: AppStoreState = INITIAL_APP_STORE_STATE;
@@ -50,23 +54,26 @@ class AppStore {
           return;
         }
         this.snapshotEvents?.push(event);
-        this.state = applyRealtimeEventToState(this.state, event);
-        this.emit();
+        const next = applyRealtimeEventToState(this.state, event);
+        const confirmed = this.wsManager.getLastSeq();
+        this.setState(next.overview && event.seq > confirmed
+          ? { ...next, overview: { ...next.overview, eventSeq: confirmed } }
+          : next);
       },
       onActivityDeleted: (id) => { void this.handleActivityDeleted(id); },
-      onResyncRequired: (activityId: string) => {
-        if (this.state.activeActivityId === activityId) {
-          const current = this.activityGuard(activityId);
-          void this.refreshActiveActivity().catch(() => {
-            if (current()) this.setState({ lastError: '活动同步失败，请刷新重试' });
-          });
-        }
+      onResyncRequired: async (activityId) => {
+        if (this.state.activeActivityId === activityId) await this.refreshActiveActivity();
+      },
+      onResyncFailed: (activityId) => {
+        if (this.state.activeActivityId === activityId) this.setState({ lastError: SYNC_ERROR });
       },
     });
 
     subscribeInAppReminders((reminder: InAppReminderEvent) => {
       const { user } = this.state;
       if (reminder.userId !== user?.id || !user.privacySettings.enableLocalNotifications) return;
+      if (reminder.activityId === this.state.activeActivityId && this.state.overview &&
+          !this.state.todos.some((item) => item.id === reminder.todoId && !item.done)) return;
       this.setState({
         inAppReminders: [reminder, ...this.state.inAppReminders].slice(0, 10),
       });
@@ -216,8 +223,13 @@ class AppStore {
     }
     const overview = this.state.overview;
     const list = activities.map((item) => {
-      if (item.activity.id !== activeId || !overview || item.activity.eventSeq >= overview.eventSeq) return item;
-      return this.state.activities.find((old) => old.activity.id === activeId) ?? item;
+      if (item.activity.id !== activeId) return item;
+      const current = overview && item.activity.eventSeq < overview.eventSeq
+        ? this.state.activities.find((old) => old.activity.id === activeId) ?? item
+        : item;
+      return current.activity.eventSeq <= this.state.todoListSeq
+        ? { ...current, pendingTodoCount: this.state.todoSummary.pendingCount }
+        : current;
     });
     if (activeId && remaining.has(activeId)) {
       this.setState({ activities: list });
@@ -256,7 +268,7 @@ class AppStore {
     this.snapshotEvents = events;
     const current = this.activityGuard(activityId);
     const valid = () => current() && this.snapshotEvents === events;
-    const startSeq = this.wsManager.getLastSeq();
+    const startSeq = this.wsManager.getReceivedSeq();
     // Establish a sequence baseline first so changes during the other reads can be
     // detected on connect. A parallel overview could otherwise skip an unseen event.
     const readSnapshot = async () => {
@@ -312,6 +324,8 @@ class AppStore {
     if (withTodos.todoListSeq < overview.eventSeq) {
       throw new Error('待办清单落后于活动快照，请刷新重试');
     }
+    const groupSeq = group.eventSeq ?? overview.eventSeq;
+    const keepIntake = this.state.intakeSeq > groupSeq ? this.state.group : null;
     let next: AppStoreState = {
       ...withTodos,
       consensusWrites: {},
@@ -325,7 +339,8 @@ class AppStore {
         pendingTodoCount: withTodos.todoSummary.pendingCount,
       } : item),
       overview: { ...normalizedOverview, todoSummary: withTodos.todoSummary },
-      group,
+      group: keepIntake ? { ...group, groupIntake: keepIntake.groupIntake } : group,
+      intakeSeq: Math.max(this.state.intakeSeq, groupSeq),
       consensus: normalizedConsensus,
     };
     // The manager has already checked room identity and monotonic delivery.
@@ -341,6 +356,7 @@ class AppStore {
     this.setState({
       ...next,
       wsStatus: this.wsManager.getState(),
+      lastError: this.state.lastError === SYNC_ERROR ? null : this.state.lastError,
       unreadAgreeCount: this.state.unreadAgreeCount,
       unreadGroupCount: this.state.unreadGroupCount,
     });
@@ -360,7 +376,12 @@ class AppStore {
     if (next !== this.state) this.setState(next);
   }
 
-  public applyGroupPatch(patch: Partial<GroupOverview>): void {
+  public applyIntakeResponse(write: GroupIntakeWrite): void {
+    const next = applyIntakeWrite(this.state, write);
+    if (next !== this.state) this.setState(next);
+  }
+
+  public applyGroupPatch(patch: Pick<GroupOverview, 'messages'>): void {
     if (!this.state.group) {
       return;
     }
@@ -375,7 +396,19 @@ class AppStore {
   }
 
   private setState(partial: Partial<AppStoreState>): void {
-    this.state = { ...this.state, ...partial };
+    const next = { ...this.state, ...partial };
+    const { activeActivityId, user } = next;
+    // Only reconcile a published list, never the empty placeholder during a room switch.
+    if (activeActivityId && user && next.overview && next.todos !== this.state.todos) {
+      const pending = new Set(next.todos.filter((todo) => !todo.done).map((todo) => todo.id));
+      next.inAppReminders = next.inAppReminders.filter((item) =>
+        item.userId !== user.id || item.activityId !== activeActivityId || pending.has(item.todoId));
+      const session = this.session;
+      void pruneTodoReminders(user.id, activeActivityId, pending).then((cleared) => {
+        if (!cleared && session === this.session) this.setState({ lastError: '部分系统提醒未能撤销' });
+      });
+    }
+    this.state = next;
     this.emit();
   }
 

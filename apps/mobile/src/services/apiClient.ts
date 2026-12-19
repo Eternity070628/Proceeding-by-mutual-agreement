@@ -7,14 +7,13 @@ import type {
   AiMessage,
   ApiResponse,
   BudgetSummary,
-  ConflictItem,
   ConsensusOverview,
   DataProvenance,
   ErrorCode,
   FriendRequest,
   Friendship,
   FriendsOverview,
-  GroupIntakeState,
+  GroupIntakeWrite,
   GroupMessage,
   GroupOverview,
   HealthStatus,
@@ -272,7 +271,7 @@ export class ApiClient {
   public startGroupIntake(
     activityId: string,
     questions?: IntakeQuestion[],
-  ): Promise<{ groupIntake: GroupIntakeState }> {
+  ): Promise<GroupIntakeWrite> {
     return this.request(
       'POST',
       `/activities/${encodeURIComponent(activityId)}/group/intake/start`,
@@ -283,7 +282,7 @@ export class ApiClient {
   public answerGroupIntake(
     activityId: string,
     input: { questionKey: string; selectedOptions: string[]; customText?: string },
-  ): Promise<{ groupIntake: GroupIntakeState; conflicts?: ConflictItem[] }> {
+  ): Promise<GroupIntakeWrite> {
     return this.request(
       'POST',
       `/activities/${encodeURIComponent(activityId)}/group/intake/answer`,
@@ -308,7 +307,7 @@ export class ApiClient {
 
   public createProposal(
     activityId: string,
-    input: { title: string; summary: string; snapshotPatch: PlanSnapshotPatch },
+    input: { title: string; summary: string; snapshotPatch: PlanSnapshotPatch; baseCommitId?: string },
   ): Promise<ProposalWrite> {
     return this.request(
       'POST',

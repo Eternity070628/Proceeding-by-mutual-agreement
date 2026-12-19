@@ -89,6 +89,8 @@ export function initializeSchema(db: DatabaseSync): void {
       title TEXT NOT NULL,
       summary TEXT NOT NULL,
       proposed_patch_json TEXT NOT NULL,
+      target_branch TEXT,
+      base_commit_id TEXT,
       approver_ids_json TEXT NOT NULL DEFAULT '[]',
       rejected_ids_json TEXT NOT NULL DEFAULT '[]',
       required_member_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -198,4 +200,13 @@ export function initializeSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_todos_activity
       ON todos(activity_id, done, created_at);
   `);
+
+  // A legacy proposal's original branch cannot be inferred from today's active pointer.
+  const columns = db.prepare('PRAGMA table_info(pending_proposals)').all();
+  if (!columns.some((column) => column.name === 'target_branch')) {
+    db.exec('ALTER TABLE pending_proposals ADD COLUMN target_branch TEXT');
+  }
+  if (!columns.some((column) => column.name === 'base_commit_id')) {
+    db.exec('ALTER TABLE pending_proposals ADD COLUMN base_commit_id TEXT');
+  }
 }

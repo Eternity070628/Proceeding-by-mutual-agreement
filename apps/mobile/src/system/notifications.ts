@@ -189,7 +189,12 @@ async function schedule(
 }
 
 // The OS queue survives restarts. Never cancel another account's or unrelated tasks.
-async function cancelMatching(userId: string, activityId?: string, todoId?: string): Promise<boolean> {
+async function cancelMatching(
+  userId: string,
+  activityId?: string,
+  todoId?: string,
+  keep?: ReadonlySet<string>,
+): Promise<boolean> {
   if (Platform.OS === 'web') return true;
   try {
     const requests = await Notifications.getAllScheduledNotificationsAsync();
@@ -198,7 +203,7 @@ async function cancelMatching(userId: string, activityId?: string, todoId?: stri
       return data?.userId === userId && typeof data.todoId === 'string' &&
         typeof data.activityId === 'string' &&
         (activityId === undefined || data.activityId === activityId) &&
-        (todoId === undefined || data.todoId === todoId);
+        (todoId === undefined || data.todoId === todoId) && !keep?.has(data.todoId);
     });
     const results = await Promise.allSettled(matches.map(({ identifier }) =>
       Notifications.cancelScheduledNotificationAsync(identifier),
@@ -211,4 +216,11 @@ async function cancelMatching(userId: string, activityId?: string, todoId?: stri
 
 export function cancelTodoReminders(userId: string, activityId?: string, todoId?: string): Promise<boolean> {
   return enqueue(() => cancelMatching(userId, activityId, todoId));
+}
+
+/** Reconcile the OS queue even when the previous list was lost on restart. */
+export function pruneTodoReminders(
+  userId: string, activityId: string, pendingIds: ReadonlySet<string>,
+): Promise<boolean> {
+  return enqueue(() => cancelMatching(userId, activityId, undefined, pendingIds));
 }

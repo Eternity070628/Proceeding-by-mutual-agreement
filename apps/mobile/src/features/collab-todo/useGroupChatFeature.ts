@@ -99,9 +99,10 @@ export function useGroupChatFeature(): GroupChatFeatureState {
       setIntakeError(null);
       try {
         const current = appStore.activityGuard(activityId);
-        const { groupIntake } = await apiClient.startGroupIntake(activityId, customQuestions);
+        const result = await apiClient.startGroupIntake(activityId, customQuestions);
         if (!current()) return false;
-        appStore.applyGroupPatch({ groupIntake });
+        if (result.eventSeq === undefined) await appStore.refreshActiveActivity();
+        else appStore.applyIntakeResponse(result);
         return true;
       } catch (err) {
         setIntakeError(err instanceof ApiClientError ? err.message : '发起群内协同问答失败');
@@ -143,11 +144,9 @@ export function useGroupChatFeature(): GroupChatFeatureState {
           customText,
         });
         if (!current()) return false;
-        appStore.applyGroupPatch({
-          groupIntake: res.groupIntake,
-          ...(res.conflicts ? { conflicts: res.conflicts } : {}),
-        });
-        if (res.conflicts) {
+        appStore.applyIntakeResponse(res);
+        // Conflicts have their own later broadcast and include the corresponding vote groups.
+        if (res.conflicts || res.eventSeq === undefined) {
           await appStore.refreshActiveActivity();
         }
         return true;

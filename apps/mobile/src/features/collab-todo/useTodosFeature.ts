@@ -38,6 +38,16 @@ export interface TodosFeatureState {
   deleteTodo: (todoId: string) => Promise<boolean>;
 }
 
+// A peer may have completed or removed the item while our mutation was in flight.
+async function scheduleCurrentReminder(todoId: string, userId: string): Promise<ScheduleReminderResult> {
+  const { user, todos } = appStore.getState();
+  const current = todos.find((item) => item.id === todoId);
+  if (!current || current.done || user?.id !== userId) {
+    return { scheduled: false, mode: 'disabled', message: '待办已完成或移除，无需提醒' };
+  }
+  return scheduleTodoReminder(current, user.privacySettings.enableLocalNotifications, userId);
+}
+
 export function useTodosFeature(): TodosFeatureState {
   const activityId = useAppStore((s) => s.activeActivityId);
   const todos = useAppStore((s) => s.todos);
@@ -89,9 +99,7 @@ export function useTodosFeature(): TodosFeatureState {
         await appStore.refreshTodos(activityId);
         if (!current()) return null;
 
-        const reminder = await scheduleTodoReminder(
-          res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
-        );
+        const reminder = await scheduleCurrentReminder(res.todo.id, userId);
         setLastReminderFeedback(reminder.message);
         return reminder;
       } catch (err) {
@@ -125,9 +133,7 @@ export function useTodosFeature(): TodosFeatureState {
         if (!current()) return false;
 
         if (!nextDone) {
-          const reminder = await scheduleTodoReminder(
-            res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
-          );
+          const reminder = await scheduleCurrentReminder(res.todo.id, userId);
           setLastReminderFeedback(reminder.message);
         }
         return true;
@@ -155,9 +161,7 @@ export function useTodosFeature(): TodosFeatureState {
         await appStore.refreshTodos(activityId);
         if (!current()) return false;
 
-        const reminder = await scheduleTodoReminder(
-          res.todo, appStore.getState().user?.privacySettings.enableLocalNotifications === true, userId,
-        );
+        const reminder = await scheduleCurrentReminder(res.todo.id, userId);
         setLastReminderFeedback(`已延后提醒：${reminder.message}`);
         return true;
       } catch (err) {
