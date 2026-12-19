@@ -188,6 +188,27 @@ async function schedule(
   }
 }
 
+function isTodoReminder(data: Record<string, unknown> | undefined | null, userId: string):
+  data is { userId: string; todoId: string; activityId: string } {
+  return data?.userId === userId && typeof data.todoId === 'string' && typeof data.activityId === 'string';
+}
+
+/** Only rooms with local jobs need a todo read after a list refresh. */
+export function scheduledTodoActivities(userId: string): Promise<Set<string> | null> {
+  return enqueue(async () => {
+    const rooms = new Set<string>();
+    if (Platform.OS === 'web') return rooms;
+    try {
+      for (const { content } of await Notifications.getAllScheduledNotificationsAsync()) {
+        if (isTodoReminder(content.data, userId)) rooms.add(content.data.activityId);
+      }
+      return rooms;
+    } catch {
+      return null;
+    }
+  });
+}
+
 // The OS queue survives restarts. Never cancel another account's or unrelated tasks.
 async function cancelMatching(
   userId: string,
@@ -200,8 +221,7 @@ async function cancelMatching(
     const requests = await Notifications.getAllScheduledNotificationsAsync();
     const matches = requests.filter(({ content }) => {
       const data = content.data;
-      return data?.userId === userId && typeof data.todoId === 'string' &&
-        typeof data.activityId === 'string' &&
+      return isTodoReminder(data, userId) &&
         (activityId === undefined || data.activityId === activityId) &&
         (todoId === undefined || data.todoId === todoId) && !keep?.has(data.todoId);
     });

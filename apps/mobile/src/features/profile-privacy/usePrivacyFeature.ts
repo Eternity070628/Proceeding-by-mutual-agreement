@@ -79,21 +79,14 @@ export function usePrivacyFeature(): PrivacyFeatureState {
       setError(null);
       setFeedback(null);
       try {
-        if (key === 'enableLocalNotifications' && value) {
-          const perm = await requestNotificationPermission();
-          setNotificationPermission(perm);
-        }
-
-        const { user: updated } = await apiClient.updateMe({
-          privacySettings: { [key]: value },
-        });
-        appStore.setUser(updated);
-        if (key === 'enableLocalNotifications' && !value) {
-          const cleared = await appStore.disableReminders(updated.id);
-          if (!cleared) {
-            setError('推送已关闭，部分系统提醒未能撤销，请重试');
-            return false;
-          }
+        const askPermission = key === 'enableLocalNotifications' && value
+          ? async () => setNotificationPermission(await requestNotificationPermission())
+          : undefined;
+        const result = await appStore.updatePrivacySetting(key, value, askPermission);
+        if (result === 'superseded') return false;
+        if (result === 'cleanupFailed') {
+          setError('推送已关闭，部分系统提醒未能撤销，请重试');
+          return false;
         }
         setFeedback('隐私与权限设置已更新');
         return true;

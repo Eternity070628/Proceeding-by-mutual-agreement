@@ -224,7 +224,7 @@ export interface VoteGroup {
 | `POST /auth/register` | `{ account, password, nickname }` | `{ token, user }` | 支持手机号或邮箱注册，自动初始化隐私配置 |
 | `POST /auth/login` | `{ account, password }` | `{ token, user }` | 口令校验通过后签发 JWT |
 | `GET /auth/me` | — | `{ user }` | 返回资料、个人日程、偏好标签、复盘记录与隐私开关 |
-| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings? }` | `{ user }` | 更新个人资料、日程偏好或权限开关 |
+| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings? }` | `{ user }` | 更新资料或权限。客户端仅对本次修改的隐私开关应用返回值，资料与复盘响应保留当前隐私设置 |
 | `POST /auth/me/recaps` | `{ activityTitle, dateLabel, rating, budgetPerPerson, takeaway, extractPreference? }` | `{ user }` | 记录活动复盘；勾选后自动将经验提炼至个人偏好库 |
 
 ### 2. 好友关系与活动邀请
@@ -264,8 +264,10 @@ export interface VoteGroup {
 | :--- | :--- | :--- | :--- |
 | `GET /activities/:id/group` | — | `{ eventSeq, members, messages, groupIntake, conflicts }` | 拉取群成员、聊天消息、群内协同问答进度与已生成的冲突卡片 |
 | `POST /activities/:id/group/messages` | `{ content }` | `{ message }` | 发送群消息并广播 `group.message.created` |
-| `POST /activities/:id/group/intake/start` | `{ questions? }` | `{ eventSeq, groupIntake }` | 发起新一轮群问答。进行中加入的成员纳入本轮必答名单 |
-| `POST /activities/:id/group/intake/answer` | `{ questionKey, selectedOptions, customText? }` | `{ eventSeq, groupIntake, conflicts? }` | 全员完成后广播冲突分级。已结束的问答拒绝追加答案（409），保留原有投票 |
+| `POST /activities/:id/group/intake/start` | `{ questions? }` | `{ eventSeq, groupIntake }` | 发起新一轮群问答，同一轮题目标识必须唯一。进行中加入的成员纳入本轮必答名单 |
+| `POST /activities/:id/group/intake/answer` | `{ intakeId, questionKey, selectedOptions, customText? }` | `{ eventSeq, groupIntake, conflicts? }` | 全员完成后广播冲突分级。旧轮次或已结束的问答拒绝追加答案（409），保留原有投票 |
+
+作答必须携带展示题目时的 `groupIntake.id` 作为 `intakeId`。旧客户端缺少此字段时返回 400，需更新客户端。选项不属于该题、单选题提交多个选项或禁用自填时提交补充内容均返回 400。轮次变更时应刷新题目并让用户重新作答，禁止自动替换轮次重发旧答案。校验失败不锁定答案，也不推进活动序号。
 
 ### 6. 冲突分级、互斥投票与应急切换
 
@@ -308,6 +310,7 @@ export interface VoteGroup {
 - **防乱序与断线补拉**：重连使用的 `sinceSeq` 只包含已连续同步的事件。出现缺口时补拉快照，按序重放晚于快照的事件，不重复计入未读数。补拉失败或快照过旧时按 1、2、4、8、15 秒退避重试，直至成功、断开或切换房间。
 - **问答排序**：发起与作答响应的 `eventSeq` 对应 `group.intake.updated` 的序号。客户端按序合并问答状态，单项响应不推进房间游标。全员完成后，冲突和投票组使用下一条独立事件同步。
 - **待办清单排序**：客户端按待办快照的 `eventSeq` 和 `todo.list.synced` 的 `seq` 合并清单与摘要。单独刷新待办不推进房间游标。全量补拉时，清单至少要覆盖活动概览的序号，才能提交该概览并继续重放事件。
+- **本地提醒核对**：登录恢复或刷新活动列表后，按当前账号核对系统提醒和应用内提醒。当前活动使用已同步的清单。其他活动若已移除或待办数为零，撤销对应提醒。仍有待办且本机存在提醒时，补读该活动的待办清单，仅保留未完成项。读取失败或序号落后时留待下次刷新核对。
 - **协商响应排序**：协商全量视图的 `eventSeq` 表示快照覆盖的活动序号。投票、创建提案、表态响应中的 `eventSeq` 与对应投票或提案广播的 `seq` 一致。提案转正使用提案事件的序号，后续版本变更有独立序号。客户端按投票组或提案 ID 比较版本，单项 HTTP 响应不推进整个房间的同步序号。
 
 ### 广播消息格式
@@ -327,7 +330,7 @@ export interface VoteGroup {
 | :--- | :--- | :--- |
 | `activity.deleted` | 发起人删除活动，事务提交后广播空载荷，随后以 `4404` 关闭房间 | 停止重连，清理活动状态与本地提醒，刷新活动列表 |
 | `group.message.created` | 群消息发送 | 追加消息气泡并更新群聊未读角标 |
-| `group.member.joined` | 好友受邀 / 邀请码入群 | 刷新成员头像栏与协商成员列表 |
+| `group.member.joined` | 好友受邀 / 邀请码入群 | 按用户 ID 去重，同步概览、群聊、协商成员及活动列表的总人数和已确认人数，保留历史方案快照 |
 | `group.intake.updated` | 发起问答、进行中有成员加入或提交单题 | 更新必答名单及作答进度 |
 | `consensus.conflicts.updated` | 群问答完成或重新比对 | 刷新群聊与协商页冲突分级卡片 |
 | `consensus.vote.changed` | 任意成员投票/改选/取消 | 原子替换对应 `VoteGroup` 状态与占比条 |

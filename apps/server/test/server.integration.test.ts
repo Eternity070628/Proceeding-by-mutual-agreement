@@ -247,6 +247,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     if (!startRes.payload.ok) {
       throw new Error('Start intake failed');
     }
+    const { id: intakeId } = startRes.payload.data.groupIntake;
     const questions = startRes.payload.data.groupIntake.questions.map((q) => q.question);
     assert.equal(questions.length, 4);
 
@@ -255,7 +256,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       `/api/v1/activities/${activity.id}/group/intake/answer`,
       {
         token: alice.token,
-        body: { questionKey: 'group_time', selectedOptions: [], customText: '   ' },
+        body: { intakeId, questionKey: 'group_time', selectedOptions: [], customText: '   ' },
       },
     );
     assert.equal(blankRes.status, 400);
@@ -304,7 +305,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
           conflicts?: ConflictItem[];
         }>('POST', `/api/v1/activities/${activity.id}/group/intake/answer`, {
           token: participant.token,
-          body: { questionKey, ...ans },
+          body: { intakeId, questionKey, ...ans },
         });
         assert.equal(res.status, 200);
         if (res.payload.ok && res.payload.data.conflicts) {
@@ -318,7 +319,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       `/api/v1/activities/${activity.id}/group/intake/answer`,
       {
         token: alice.token,
-        body: { questionKey: 'group_time', selectedOptions: ['全天都可以'] },
+        body: { intakeId, questionKey: 'group_time', selectedOptions: ['全天都可以'] },
       },
     );
     assert.equal(lockedRes.status, 409);
@@ -965,6 +966,47 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     assert.equal(read.payload.data.negotiationSummary.pendingProposalCount, 0);
   });
 
+  it('rejects stale and invalid answers without locking the new round or advancing its sequence', async () => {
+    const token = alice.token;
+    const created = await harness.requestJson<{ activity: Activity }>('POST', '/api/v1/activities', {
+      token, body: { title: '问答换轮', category: 'outing', dateLabel: '周六', city: '杭州', budgetCap: 200 },
+    });
+    assert.ok(created.payload.ok);
+    const path = '/api/v1/activities/' + created.payload.data.activity.id + '/group';
+    const question = createGroupIntakeQuestions('outing')[0]!;
+    const start = async (options: string[]) => {
+      const res = await harness.requestJson<{ groupIntake: GroupIntakeState; eventSeq: number }>(
+        'POST', path + '/intake/start', {
+          token, body: { questions: [{ ...question, options, multiSelect: false, allowCustomText: false }] },
+        },
+      );
+      assert.ok(res.payload.ok);
+      return res.payload.data;
+    };
+    const old = await start(['上午', '下午']);
+    const duplicate = await harness.requestJson('POST', path + '/intake/start', {
+      token, body: { questions: [question, question] },
+    });
+    assert.equal(duplicate.status, 400);
+    const current = await start(['下午', '晚上']);
+    const answer = (intakeId: string | undefined, selectedOptions: string[], customText?: string) =>
+      harness.requestJson('POST', path + '/intake/answer', {
+        token, body: { intakeId, questionKey: question.key, selectedOptions, customText },
+      });
+    const id = current.groupIntake.id;
+    assert.equal((await answer(old.groupIntake.id, ['上午'])).status, 409);
+    assert.equal((await answer(old.groupIntake.id, ['下午'])).status, 409);
+    assert.equal((await answer(undefined, ['下午'])).status, 400);
+    assert.equal((await answer(id, ['上午'])).status, 400);
+    assert.equal((await answer(id, ['下午', '晚上'])).status, 400);
+    assert.equal((await answer(id, [], '自填')).status, 400);
+    const read = await harness.requestJson<GroupOverview>('GET', path, { token });
+    assert.ok(read.payload.ok);
+    assert.equal(read.payload.data.eventSeq, current.eventSeq);
+    assert.deepEqual(read.payload.data.groupIntake, current.groupIntake);
+    assert.equal((await answer(id, ['晚上'])).status, 200);
+  });
+
   it('locks completed intake rounds and preserves ballots when a new member joins', async () => {
     const base = '/api/v1/activities';
     const created = await harness.requestJson<{ activity: Activity }>('POST', base, {
@@ -978,12 +1020,13 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       token, body: { inviteCode },
     });
     const question = createGroupIntakeQuestions('outing')[0]!;
-    const start = await harness.requestJson<{ eventSeq: number }>(
+    const start = await harness.requestJson<{ eventSeq: number; groupIntake: GroupIntakeState }>(
       'POST', path + '/group/intake/start', {
         token: alice.token, body: { questions: [question] },
       },
     );
     assert.ok(start.payload.ok);
+    const intakeId = start.payload.data.groupIntake.id;
     const owner = await harness.connectWs({ token: alice.token, activityId: id });
     try {
       assert.equal((await join(bob.token)).status, 201);
@@ -1003,7 +1046,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     const answer = (token: string, index: number) => harness.requestJson<{
       eventSeq: number; groupIntake: GroupIntakeState;
     }>('POST', path + '/group/intake/answer', {
-      token, body: { questionKey: question.key, selectedOptions: [question.options[index]] },
+      token, body: { intakeId, questionKey: question.key, selectedOptions: [question.options[index]] },
     });
     const first = await answer(alice.token, 0);
     assert.ok(first.payload.ok);

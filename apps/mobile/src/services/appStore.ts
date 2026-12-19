@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   deriveBudgetSummary,
+  type ActivityListItem,
   type ActivityOverview,
   type AnyRealtimeEvent,
   type ConsensusOverview,
@@ -8,11 +9,13 @@ import {
   type FriendsOverview,
   type GroupIntakeWrite,
   type GroupOverview,
+  type PrivacySettings,
   type UserProfile,
 } from '@agree-then-go/domain';
 import {
   cancelTodoReminders,
   pruneTodoReminders,
+  scheduledTodoActivities,
   subscribeInAppReminders,
   type InAppReminderEvent,
 } from '../system/notifications';
@@ -25,6 +28,7 @@ import {
   clearActiveActivity,
   removeActivity,
   INITIAL_APP_STORE_STATE,
+  memberCounts,
   normalizeVoteGroupForViewer,
   type AppStoreState,
 } from './realtimeReducer';
@@ -40,6 +44,7 @@ class AppStore {
   private session = 0;
   private selection = 0;
   private listRequest = 0;
+  private readonly privacyWrites = new Map<keyof PrivacySettings, symbol>();
   private snapshotEvents: AnyRealtimeEvent[] | null = null;
   private readonly wsManager: RealtimeRoomManager;
 
@@ -109,6 +114,7 @@ class AppStore {
 
   private resetSession(status: 'loading' | 'unauthenticated'): number {
     this.session++;
+    this.privacyWrites.clear();
     this.selection++;
     this.snapshotEvents = null;
     this.wsManager.disconnect();
@@ -170,7 +176,38 @@ class AppStore {
   }
 
   public setUser(user: UserProfile): void {
-    if (this.state.user?.id === user.id) this.setState({ user });
+    // Profile and recap responses include a potentially stale copy of every setting.
+    const current = this.state.user;
+    if (current?.id === user.id) {
+      this.setState({ user: { ...user, privacySettings: current.privacySettings } });
+    }
+  }
+
+  public async updatePrivacySetting(
+    key: keyof PrivacySettings,
+    value: boolean,
+    beforeWrite?: () => Promise<void>,
+  ): Promise<'updated' | 'superseded' | 'cleanupFailed'> {
+    const userId = this.state.user?.id;
+    if (!userId) return 'superseded';
+    const write = Symbol(key);
+    this.privacyWrites.set(key, write);
+    // A permission prompt can outlive both the toggle and the login session.
+    if (beforeWrite) await beforeWrite();
+    if (this.privacyWrites.get(key) !== write) return 'superseded';
+    const { user } = await apiClient.updateMe({ privacySettings: { [key]: value } });
+    const current = this.state.user;
+    if (this.privacyWrites.get(key) !== write || user.id !== userId || current?.id !== userId) {
+      return 'superseded';
+    }
+    const privacySettings = { ...current.privacySettings, [key]: user.privacySettings[key] };
+    this.setState({ user: { ...current, privacySettings } });
+    if (key === 'enableLocalNotifications' && !privacySettings.enableLocalNotifications) {
+      const cleared = await this.disableReminders(userId);
+      if (this.privacyWrites.get(key) !== write) return 'superseded';
+      if (!cleared) return 'cleanupFailed';
+    }
+    return 'updated';
   }
 
   public setFriends(friends: FriendsOverview): void {
@@ -200,14 +237,18 @@ class AppStore {
     this.emit();
     const [cleared, refreshed] = await Promise.all([
       cancelTodoReminders(userId, id),
-      this.refreshActivities(true).then(() => true, () => false),
+      this.loadActivities(true, 'deletion').then(() => true, () => false),
     ]);
     if (session !== this.session) return;
     if (!cleared) this.setState({ lastError: '活动已删除，部分系统提醒未能撤销' });
     else if (!refreshed) this.setState({ lastError: '活动已删除，请稍后刷新活动列表' });
   }
 
-  public async refreshActivities(autoSelectFirst = false): Promise<void> {
+  public refreshActivities(autoSelectFirst = false): Promise<void> {
+    return this.loadActivities(autoSelectFirst, 'refresh');
+  }
+
+  private async loadActivities(autoSelectFirst: boolean, reason: 'refresh' | 'deletion'): Promise<void> {
     if (!this.state.token) return;
     const session = this.session;
     const selection = this.selection;
@@ -217,10 +258,7 @@ class AppStore {
 
     const activeId = this.state.activeActivityId;
     const remaining = new Set(activities.map((item) => item.activity.id));
-    const userId = this.state.user?.id;
-    for (const { activity } of this.state.activities) {
-      if (userId && !remaining.has(activity.id)) void cancelTodoReminders(userId, activity.id);
-    }
+    const previous = this.state.activities;
     const overview = this.state.overview;
     const list = activities.map((item) => {
       if (item.activity.id !== activeId) return item;
@@ -231,15 +269,63 @@ class AppStore {
         ? { ...current, pendingTodoCount: this.state.todoSummary.pendingCount }
         : current;
     });
+    let activeRead: Promise<void> | undefined;
     if (activeId && remaining.has(activeId)) {
       this.setState({ activities: list });
-      await this.refreshActiveActivity();
-      return;
+      activeRead = this.refreshActiveActivity();
+    } else {
+      this.selection++;
+      this.wsManager.disconnect();
+      this.setState({ ...clearActiveActivity(this.state), activities: list });
+      if (autoSelectFirst && list[0]) activeRead = this.selectActivity(list[0].activity.id);
     }
-    this.selection++;
-    this.wsManager.disconnect();
-    this.setState({ ...clearActiveActivity(this.state), activities: list });
-    if (autoSelectFirst && list[0]) await this.selectActivity(list[0].activity.id);
+    // A deletion event already cancelled its own room. Limit that follow-up to known rooms.
+    const known = reason === 'deletion' ? new Set(previous.map((item) => item.activity.id)) : undefined;
+    await Promise.all([activeRead, this.reconcileInactiveReminders(list, known)]);
+  }
+
+  private async reconcileInactiveReminders(
+    activities: ActivityListItem[], known?: ReadonlySet<string>,
+  ): Promise<void> {
+    const { user, activeActivityId } = this.state;
+    if (!user?.privacySettings.enableLocalNotifications) return;
+    const session = this.session;
+    const selection = this.selection;
+    const request = this.listRequest;
+    const current = () => session === this.session && selection === this.selection && request === this.listRequest;
+    const scheduled = await scheduledTodoActivities(user.id);
+    if (!current()) return;
+    if (!scheduled) this.setState({ lastError: '无法核对系统提醒，请稍后刷新' });
+    const rooms = scheduled ?? new Set<string>();
+    for (const reminder of this.state.inAppReminders) {
+      if (reminder.userId === user.id) rooms.add(reminder.activityId);
+    }
+    const byId = new Map(activities.map((item) => [item.activity.id, item]));
+    await Promise.all([...rooms].map(async (id) => {
+      if (id === activeActivityId) return;
+      const item = byId.get(id);
+      if (!item && known && !known.has(id)) return;
+      const pending = new Set<string>();
+      if (item && item.pendingTodoCount > 0) {
+        // A nonzero count cannot tell us which specific reminders are obsolete.
+        try {
+          const snapshot = await apiClient.getTodos(id);
+          if (!current() || !Number.isSafeInteger(snapshot.eventSeq) ||
+              snapshot.eventSeq < item.activity.eventSeq) return;
+          for (const todo of snapshot.todos) {
+            if (todo.activityId !== id) return;
+            if (!todo.done) pending.add(todo.id);
+          }
+        } catch {
+          return; // Keep unverified jobs until the next successful refresh.
+        }
+      }
+      const reminders = this.state.inAppReminders.filter((reminder) =>
+        reminder.userId !== user.id || reminder.activityId !== id || pending.has(reminder.todoId));
+      if (reminders.length !== this.state.inAppReminders.length) this.setState({ inAppReminders: reminders });
+      const cleared = await pruneTodoReminders(user.id, id, pending);
+      if (!cleared && current()) this.setState({ lastError: '部分系统提醒未能撤销' });
+    }));
   }
 
   // Capture the selection, including A → B → A and logout followed by the same login.
@@ -301,9 +387,16 @@ class AppStore {
     }
     const { overview, group, consensus, todoRes } = snapshot;
 
+    // A member can join between the overview and the later group/consensus reads.
+    let latestRoster: Pick<ActivityOverview, 'eventSeq' | 'members'> = overview;
+    for (const read of [group, consensus]) {
+      if (read.eventSeq > latestRoster.eventSeq && read.members) latestRoster = read;
+    }
+    const { members } = latestRoster;
     const viewerId = this.state.user?.id ?? null;
     const normalizedOverview: ActivityOverview = {
       ...overview,
+      members,
       activity: { ...overview.activity, budgetCap: overview.activeCommit.snapshot.budgetCap },
       budgetSummary: deriveBudgetSummary(overview.activeCommit.snapshot),
       negotiationSummary: {
@@ -313,6 +406,7 @@ class AppStore {
     };
     const normalizedConsensus: ConsensusOverview = {
       ...consensus,
+      members,
       voteGroups: consensus.voteGroups.map((vg) => normalizeVoteGroupForViewer(vg, viewerId)),
     };
 
@@ -333,13 +427,14 @@ class AppStore {
       activities: withTodos.activities.map((item) => item.activity.id === activityId ? {
         ...item,
         activity: normalizedOverview.activity,
+        ...memberCounts(normalizedOverview.members),
         budgetSummary: normalizedOverview.budgetSummary,
         activeVersionLabel: overview.activeCommit.versionLabel,
         activeShortHash: overview.activeCommit.shortHash,
         pendingTodoCount: withTodos.todoSummary.pendingCount,
       } : item),
       overview: { ...normalizedOverview, todoSummary: withTodos.todoSummary },
-      group: keepIntake ? { ...group, groupIntake: keepIntake.groupIntake } : group,
+      group: { ...group, members, groupIntake: keepIntake ? keepIntake.groupIntake : group.groupIntake },
       intakeSeq: Math.max(this.state.intakeSeq, groupSeq),
       consensus: normalizedConsensus,
     };

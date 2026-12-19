@@ -281,7 +281,7 @@ export class ApiClient {
 
   public answerGroupIntake(
     activityId: string,
-    input: { questionKey: string; selectedOptions: string[]; customText?: string },
+    input: { intakeId: string; questionKey: string; selectedOptions: string[]; customText?: string },
   ): Promise<GroupIntakeWrite> {
     return this.request(
       'POST',

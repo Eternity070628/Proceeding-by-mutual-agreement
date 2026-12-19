@@ -1,7 +1,7 @@
 import Module from 'node:module';
 import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
 import type {
-  ActivityListItem, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
+  ActivityListItem, ActivityMember, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
 } from '@agree-then-go/domain';
 
 function stub(name: string, exports: object) {
@@ -32,11 +32,13 @@ export const scheduled = new Map<string, NativeRequest>();
 let serial = 0;
 
 stub('expo-constants', {});
+stub('expo-clipboard', {});
 stub('react-native', { Platform: { OS: 'android' } });
 stub('expo-secure-store', { setItemAsync: async () => {}, deleteItemAsync: async () => {} });
 stub('expo-notifications', {
   SchedulableTriggerInputTypes: { TIME_INTERVAL: 'timeInterval' },
   getPermissionsAsync: async () => ({ granted: true }),
+  requestPermissionsAsync: async () => ({ granted: true }),
   getAllScheduledNotificationsAsync: async () => [...scheduled.values()],
   cancelScheduledNotificationAsync: async (id: string) => scheduled.delete(id),
   scheduleNotificationAsync: async ({ content }: NativeRequest) => {
@@ -78,6 +80,13 @@ export function intake(completedMemberIds: string[]): GroupIntakeState {
   };
 }
 
+export function member(userId: string, confirmed: boolean, activityId = 'B'): ActivityMember {
+  return {
+    activityId, userId, nickname: userId, avatarColor: 'blue', role: userId === user.id ? 'owner' : 'member',
+    confirmed, constraints: null, joinedAt: createdAt,
+  };
+}
+
 export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {
   const snapshot = createInitialPlanSnapshot({ title: id, dateLabel: '周末', memberCount: 2, budgetCap });
   const activeCommit = createPlanCommit({
@@ -91,7 +100,8 @@ export function overview(id: string, eventSeq: number, budgetCap = 200): Activit
       inviteCode: 'code', ownerId: user.id, activeBranch: 'main', activeCommitId: activeCommit.id,
       latestMainCommitId: activeCommit.id, createdAt,
     },
-    activeCommit, eventSeq, members: [], weather: null, budgetSummary: deriveBudgetSummary(snapshot),
+    activeCommit, eventSeq, members: [member(user.id, true, id), member('peer', false, id)],
+    weather: null, budgetSummary: deriveBudgetSummary(snapshot),
     todoSummary: { pendingCount: 1, soonCount: 0, doneCount: 0, nextReminder: null },
     negotiationSummary: {
       hardConflictCount: 0, compatibleDiffCount: 0, missingInfoCount: 0,
