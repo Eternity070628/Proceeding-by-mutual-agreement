@@ -29,6 +29,7 @@ let activities: string[];
 beforeEach(async () => {
   activities = [];
   scheduled.clear();
+  mock.method(apiClient, 'getMe', async () => ({ user }));
   mock.method(apiClient, 'getFriends', async () => ({}));
   mock.method(apiClient, 'listActivities', async () => ({ activities: activities.map(listItem) }));
   mock.method(apiClient, 'getActivityOverview', async (id: string) => overview(id, 3));

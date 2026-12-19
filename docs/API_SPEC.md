@@ -224,7 +224,7 @@ export interface VoteGroup {
 | `POST /auth/register` | `{ account, password, nickname }` | `{ token, user }` | 支持手机号或邮箱注册，自动初始化隐私配置 |
 | `POST /auth/login` | `{ account, password }` | `{ token, user }` | 口令校验通过后签发 JWT |
 | `GET /auth/me` | — | `{ user }` | 返回个人资料、隐私开关、账号隐私版本 `privacyRevision` 和各开关的最近写入版本 `privacyRevisions` |
-| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings?, privacyRevision? }` | `{ user }` | 更新资料或权限。客户端仅对本次修改的隐私开关应用返回值，资料与复盘响应保留当前隐私设置及版本 |
+| `PATCH /auth/me` | `{ nickname?, bio?, schedule?, preferences?, privacySettings?, privacyRevision? }` | `{ user }` | 更新资料或权限。客户端按开关版本合并隐私设置，隐私写入响应不回滚其他个人资料 |
 | `POST /auth/me/recaps` | `{ activityTitle, dateLabel, rating, budgetPerPerson, takeaway, extractPreference? }` | `{ user }` | 记录活动复盘；勾选后自动将经验提炼至个人偏好库 |
 
 **隐私开关的并发更新**
@@ -233,6 +233,9 @@ export interface VoteGroup {
 - 只要提交 `privacySettings` 就必须携带 `privacyRevision`，缺少版本返回 400。单个开关使用操作前观察到的该开关版本。批量更新使用读取所有目标开关时的同一快照版本。仅修改个人资料无需携带版本。
 - 服务端在同一事务中校验每个目标开关。请求版本低于任一目标开关的最近写入版本，或高于账号版本时，整次请求返回 `409 VALIDATION_ERROR`，错误字段指向冲突开关，如 `privacySettings.enableLocalNotifications`。写入成功后账号版本递增，只有本次修改的开关获得新版本，重复提交相同值也生效。
 - 冲突时重新读取当前值。开启请求不自动重发，若另一会话已关闭，则同步关闭状态并提示用户重新确认。仅当前会话最新的关闭请求可在仍处于开启状态时重试，最多 3 次。部署时先升级服务端，再升级客户端。
+- 个人资料、复盘和隐私更新响应都可能乱序。客户端只接纳版本更高的开关值，账号版本取最大值。开启本地通知的写入成功后，客户端再次读取 `GET /auth/me` 核实当前授权。服务器对该读取返回 `Cache-Control: no-store`。
+- 关闭本地通知的事务提交后，服务端向该账号在各个活动中的在线连接发送 `{"type":"notifications.disabled","revision":3}`，其中 `revision` 是通知开关的写入版本。连接建立时若通知已关闭，补发当前关闭版本。该帧不占用活动序号，其他成员不会收到。
+- 客户端收到更新的关闭版本后清理该账号的系统提醒与应用内横幅。回到前台或刷新活动列表时重新核对设置。创建、恢复或延后待办时，系统授权弹窗结束后再核实账号设置。核实失败时保留待办操作结果，跳过本次系统提醒和横幅。设备离线期间无法即时撤回已交给系统的提醒。
 
 **会话恢复**
 

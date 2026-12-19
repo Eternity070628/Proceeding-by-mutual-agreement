@@ -1,5 +1,7 @@
 import Module from 'node:module';
-import { createInitialPlanSnapshot, createPlanCommit, deriveBudgetSummary } from '@agree-then-go/domain';
+import {
+  createInitialPlanSnapshot, createPlanCommit, DEFAULT_PRIVACY_SETTINGS, deriveBudgetSummary,
+} from '@agree-then-go/domain';
 import type {
   ActivityListItem, ActivityMember, ActivityOverview, GroupIntakeState, PendingProposal, TodoItem, UserProfile, VoteGroup,
 } from '@agree-then-go/domain';
@@ -33,7 +35,15 @@ let serial = 0;
 
 stub('expo-constants', {});
 stub('expo-clipboard', {});
-stub('react-native', { Platform: { OS: 'android' } });
+export const appState = { onChange: (_state: string) => {} };
+stub('react-native', {
+  Platform: { OS: 'android' },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      appState.onChange = listener;
+    },
+  },
+});
 stub('expo-secure-store', { setItemAsync: async () => {}, deleteItemAsync: async () => {} });
 stub('expo-notifications', {
   SchedulableTriggerInputTypes: { TIME_INTERVAL: 'timeInterval' },
@@ -54,8 +64,19 @@ export const user = {
   privacyRevisions: {
     enableLocalNotifications: 0, enableSystemCalendarSync: 0, enableAiPreferenceLearning: 0, shareScheduleWithGroup: 0,
   },
-  privacySettings: { enableLocalNotifications: true },
+  privacySettings: { ...DEFAULT_PRIVACY_SETTINGS },
 } as UserProfile;
+
+export function privacyWrite(
+  previous: UserProfile, key: keyof UserProfile['privacySettings'], value: boolean,
+): UserProfile {
+  const revision = previous.privacyRevision + 1;
+  return {
+    ...previous, privacyRevision: revision,
+    privacyRevisions: { ...previous.privacyRevisions, [key]: revision },
+    privacySettings: { ...previous.privacySettings, [key]: value },
+  };
+}
 const createdAt = '2026-01-01T00:00:00.000Z';
 export const proposal: PendingProposal = {
   targetBranch: 'main', baseCommitId: 'commit-B',

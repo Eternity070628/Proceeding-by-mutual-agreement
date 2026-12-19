@@ -712,6 +712,47 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
     }
   });
 
+  it('sends opt-outs only to this account, including on reconnect without a room gap', async () => {
+    const connect = (token: string) => harness.connectWs({ token, activityId: activity.id });
+    const first = await connect(alice.token);
+    const second = await connect(alice.token);
+    const peer = await connect(bob.token);
+    try {
+      const hello = await first.waitForFrame((f) => f.type === 'connected');
+      assert.ok(hello.type === 'connected');
+      await second.waitForFrame((f) => f.type === 'connected');
+      await peer.waitForFrame((f) => f.type === 'connected');
+      const read = await harness.requestJson<{ user: UserProfile }>(
+        'GET', '/api/v1/auth/me', { token: alice.token },
+      );
+      assert.ok(read.payload.ok);
+      const privacyRevision = read.payload.data.user.privacyRevision;
+      const write = await harness.requestJson('PATCH', '/api/v1/auth/me', {
+        token: alice.token, body: { privacyRevision, privacySettings: { enableLocalNotifications: false } },
+      });
+      assert.equal(write.status, 200);
+      const expected = { type: 'notifications.disabled', revision: privacyRevision + 1 };
+      for (const client of [first, second]) {
+        assert.deepEqual(await client.waitForFrame((f) =>
+          f.type === 'notifications.disabled' && f.revision === expected.revision), expected);
+      }
+      peer.ws.send(JSON.stringify({ type: 'ping' }));
+      await peer.waitForFrame((f) => f.type === 'pong');
+      assert.ok(!peer.frames.some((f) => f.type === 'notifications.disabled'));
+      const reconnect = await harness.connectWs({
+        token: alice.token, activityId: activity.id, sinceSeq: hello.currentSeq,
+      });
+      try {
+        assert.deepEqual(await reconnect.waitForFrame((f) => f.type === 'connected'), hello);
+        assert.deepEqual(await reconnect.waitForFrame((f) => f.type === 'notifications.disabled'), expected);
+      } finally {
+        await reconnect.close();
+      }
+    } finally {
+      await Promise.all([first.close(), second.close(), peer.close()]);
+    }
+  });
+
   it('8. broadcasts strictly monotonic WebSocket events across clients and detects stale sinceSeq resync', async () => {
     const outsiderCloseCode = await new Promise<number>((resolve) => {
       const badWs = new WebSocket(

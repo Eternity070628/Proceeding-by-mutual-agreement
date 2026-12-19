@@ -155,6 +155,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext): vo
   });
 
   app.get('/api/v1/auth/me', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const row = queryOne<UserRow>(ctx.db, 'SELECT * FROM users WHERE id = ?', authUser.id)!;
     return sendOk(reply, { user: mapRowToUserProfile(row) });
@@ -202,6 +203,9 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext): vo
       );
       return read();
     });
+    if (body.privacySettings?.enableLocalNotifications === false) {
+      ctx.hub.notifyRemindersDisabled(user.id, user.privacyRevisions.enableLocalNotifications);
+    }
     return sendOk(reply, { user });
   });
 

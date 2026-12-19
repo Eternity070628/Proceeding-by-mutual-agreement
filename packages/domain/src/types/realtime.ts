@@ -64,6 +64,7 @@ export type AnyRealtimeEvent = {
 }[RealtimeEventType];
 
 export type WsServerFrame =
+  | { type: 'notifications.disabled'; revision: number }
   | {
       type: 'connected';
       activityId: string;

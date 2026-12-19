@@ -103,6 +103,15 @@ function computeTriggerSeconds(todo: TodoItem): number {
   return 60 * 30;
 }
 
+interface VerifiedReminder {
+  permission: NotificationPermissionState;
+  isCurrent: () => boolean;
+}
+
+const staleReminder: ScheduleReminderResult = {
+  scheduled: false, mode: 'disabled', message: '待办或提醒设置已变化，本次未安排提醒',
+};
+
 /**
  * Schedules a local reminder for a todo item.
  * Automatically degrades to an in-app banner on Web or when notification permission is denied.
@@ -111,15 +120,18 @@ export function scheduleTodoReminder(
   todo: TodoItem,
   notificationsEnabled: boolean,
   userId: string,
+  verified?: VerifiedReminder,
 ): Promise<ScheduleReminderResult> {
-  return enqueue(() => schedule(todo, notificationsEnabled, userId));
+  return enqueue(() => schedule(todo, notificationsEnabled, userId, verified));
 }
 
 async function schedule(
   todo: TodoItem,
   notificationsEnabled: boolean,
   userId: string,
+  verified?: VerifiedReminder,
 ): Promise<ScheduleReminderResult> {
+  if (verified && !verified.isCurrent()) return staleReminder;
   if (!notificationsEnabled) {
     return {
       scheduled: false,
@@ -148,7 +160,7 @@ async function schedule(
     };
   }
 
-  const status = await requestNotificationPermission();
+  const status = verified?.permission ?? await requestNotificationPermission();
   if (status !== 'granted') {
     emitInAppReminder(todo, body, userId);
     return {
@@ -160,6 +172,7 @@ async function schedule(
 
   try {
     await cancelMatching(userId, todo.activityId, todo.id);
+    if (verified && !verified.isCurrent()) return staleReminder;
     const seconds = computeTriggerSeconds(todo);
     const notificationId = await Notifications.scheduleNotificationAsync({
       content: {
@@ -172,6 +185,10 @@ async function schedule(
         seconds,
       },
     });
+    if (verified && !verified.isCurrent()) {
+      await Notifications.cancelScheduledNotificationAsync(notificationId);
+      return staleReminder;
+    }
     return {
       scheduled: true,
       mode: 'native',
@@ -179,6 +196,7 @@ async function schedule(
       message: '已设置本地推送提醒',
     };
   } catch {
+    if (verified && !verified.isCurrent()) return staleReminder;
     emitInAppReminder(todo, body, userId);
     return {
       scheduled: true,

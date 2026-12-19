@@ -3,7 +3,8 @@ import { afterEach, beforeEach, it, mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createElement, type ReactElement } from 'react';
 import {
-  chat, deferred, intake, listItem, member, overview, scheduled, TestSocket, todo, todoSnapshot, user,
+  appState, chat, deferred, intake, listItem, member, overview, privacyWrite, scheduled,
+  TestSocket, todo, todoSnapshot, user,
 } from './fixtures/mobile';
 import { appStore } from '../src/services/appStore';
 import { apiClient, ApiClientError } from '../src/services/apiClient';
@@ -16,6 +17,7 @@ import { scheduleTodoReminder } from '../src/system/notifications';
 
 beforeEach(async () => {
   scheduled.clear();
+  mock.method(apiClient, 'getMe', async () => ({ user }));
   mock.method(apiClient, 'getFriends', async () => ({}));
   mock.method(apiClient, 'listActivities', async () => ({ activities: [listItem('B')] }));
   mock.method(apiClient, 'getActivityOverview', async () => overview('B', 3));
@@ -246,7 +248,8 @@ it('binds answers to the rendered intake and rejects a stale callback even for a
 it('keeps reminders disabled after delayed profile and unrelated privacy responses', async () => {
   const profile = deferred<{ user: typeof user }>();
   const privacy = deferred<{ user: typeof user }>();
-  const disabled = { ...user, privacySettings: { ...user.privacySettings, enableLocalNotifications: false } };
+  const changed = privacyWrite(user, 'shareScheduleWithGroup', false);
+  const disabled = privacyWrite(changed, 'enableLocalNotifications', false);
   mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
     if (!input.privacySettings) return profile.promise;
     if (input.privacySettings.enableLocalNotifications === false) return { user: disabled };
@@ -258,7 +261,7 @@ it('keeps reminders disabled after delayed profile and unrelated privacy respons
   const toggle = actions.toggleSetting('shareScheduleWithGroup', false);
   assert.ok(await actions.toggleSetting('enableLocalNotifications', false));
   assert.equal(scheduled.size, 0);
-  privacy.resolve({ user: { ...user, privacySettings: { ...user.privacySettings, shareScheduleWithGroup: false } } });
+  privacy.resolve({ user: changed });
   assert.ok(await toggle);
   assert.equal(appStore.getState().user?.privacySettings.enableLocalNotifications, false);
   profile.resolve({ user: { ...user, bio: 'new' } });
@@ -367,6 +370,198 @@ it('does not replay an old enable after a second session confirms notifications 
   assert.deepEqual(attempts, [1, 2]);
 });
 
+const notificationKey = 'enableLocalNotifications';
+
+function createReminder() {
+  mock.method(apiClient, 'createTodo', async () => ({ todo: todo('B') }));
+  mock.method(apiClient, 'getTodos', async () => todoSnapshot('B', 4, 'todo-B'));
+  return renderHook(useTodosFeature).createTodo({ title: '事', dueLabel: '明天', assigneeName: '甲' });
+}
+
+for (const intermediate of ['none', 'setting', 'profile'] as const) {
+  it(`rejects a late successful opt-in after a remote opt-out (intermediate: ${intermediate})`, async () => {
+    const initial = privacyWrite(user, notificationKey, false);
+    const accepted = privacyWrite(initial, notificationKey, true);
+    const closed = privacyWrite(accepted, notificationKey, false);
+    const latest = privacyWrite(closed, 'shareScheduleWithGroup', false);
+    await appStore.setAuthenticatedSession('session', initial);
+    const response = deferred<{ user: typeof user }>();
+    const writes = mock.method(apiClient, 'updateMe', (input: Parameters<typeof apiClient.updateMe>[0]) =>
+      input.privacySettings?.[notificationKey] ? response.promise : Promise.resolve({ user: latest }));
+    mock.method(apiClient, 'getMe', async () => ({ user: latest }));
+    const enabling = renderHook(usePrivacyFeature).toggleSetting(notificationKey, true);
+    await setImmediate();
+    assert.equal(writes.mock.callCount(), 1);
+    if (intermediate === 'setting') await appStore.updatePrivacySetting('shareScheduleWithGroup', false);
+    if (intermediate === 'profile') await renderHook(useProfileFeature).updateBasicInfo({ bio: 'new' });
+    if (intermediate !== 'none') {
+      assert.equal(appStore.getState().user?.privacyRevisions[notificationKey], 3);
+    }
+    response.resolve({ user: accepted });
+    assert.equal(await enabling, false);
+    assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+    assert.deepEqual(appStore.getState().user?.privacyRevisions, latest.privacyRevisions);
+    assert.equal((await createReminder())?.mode, 'disabled');
+    assert.equal(scheduled.size, 0);
+    assert.equal(writes.mock.callCount(), intermediate === 'none' ? 1 : 2);
+  });
+}
+
+it('discards a delayed opt-in verification after a more recent profile has arrived', async () => {
+  const initial = privacyWrite(user, notificationKey, false);
+  const accepted = privacyWrite(initial, notificationKey, true);
+  const closed = privacyWrite(accepted, notificationKey, false);
+  await appStore.setAuthenticatedSession('session', initial);
+  const read = deferred<{ user: typeof user }>();
+  mock.method(apiClient, 'updateMe', async () => ({ user: accepted }));
+  mock.method(apiClient, 'getMe', () => read.promise);
+  const enabling = appStore.updatePrivacySetting(notificationKey, true);
+  await setImmediate();
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  await appStore.setUser(closed);
+  read.resolve({ user: accepted });
+  assert.equal(await enabling, 'conflict');
+  assert.deepEqual(appStore.getState().user?.privacyRevisions, closed.privacyRevisions);
+});
+
+it('does not enable from a delayed profile when the opt-out was missed offline', async () => {
+  const initial = privacyWrite(user, notificationKey, false);
+  await appStore.setAuthenticatedSession('session', initial);
+  const old = privacyWrite(initial, notificationKey, true);
+  const closed = privacyWrite(old, notificationKey, false);
+  const read = deferred<{ user: typeof user }>();
+  mock.method(apiClient, 'getMe', () => read.promise);
+  const edit = appStore.setUser({ ...old, bio: 'updated' });
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  read.resolve({ user: closed });
+  await edit;
+  assert.equal(appStore.getState().user?.bio, 'updated');
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  assert.equal(appStore.getState().user?.privacyRevisions[notificationKey], 3);
+});
+
+it('does not report success or retry a committed enable when verification times out', async () => {
+  const initial = privacyWrite(user, notificationKey, false);
+  await appStore.setAuthenticatedSession('session', initial);
+  const accepted = privacyWrite(initial, notificationKey, true);
+  const writes = mock.method(apiClient, 'updateMe', async () => ({ user: accepted }));
+  mock.method(apiClient, 'getMe', async () => { throw new Error('timeout'); });
+  assert.equal(await appStore.updatePrivacySetting(notificationKey, true), 'unverified');
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  assert.equal((await createReminder())?.mode, 'disabled');
+  assert.equal(scheduled.size, 0);
+});
+
+it('checks remote consent after a permission prompt before falling back to a banner', async () => {
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  await scheduleTodoReminder(todo('C'), true, 'other');
+  const notifications = require('expo-notifications') as typeof import('expo-notifications');
+  mock.method(notifications, 'getPermissionsAsync', async () => ({ granted: false }));
+  const prompt = deferred<{ granted: boolean }>();
+  const ask = mock.method(notifications, 'requestPermissionsAsync', () => prompt.promise);
+  let remote = user;
+  mock.method(apiClient, 'getMe', async () => ({ user: remote }));
+  const creating = createReminder();
+  await setImmediate();
+  assert.equal(ask.mock.callCount(), 1);
+  remote = privacyWrite(user, notificationKey, false);
+  prompt.resolve({ granted: false });
+  assert.equal((await creating)?.mode, 'disabled');
+  assert.deepEqual(appStore.getState().inAppReminders, []);
+  assert.deepEqual([...scheduled.values()].map((item) => item.content.data.userId), ['other']);
+});
+
+it('skips a native reminder on a remote opt-out without requiring a list refresh', async () => {
+  const remote = privacyWrite(user, notificationKey, false);
+  mock.method(apiClient, 'getMe', async () => ({ user: remote }));
+  assert.equal((await createReminder())?.mode, 'disabled');
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  assert.equal(scheduled.size, 0);
+});
+
+it('saves a todo without scheduling when the consent read fails', async () => {
+  mock.method(apiClient, 'getMe', async () => { throw new Error('offline'); });
+  const result = await createReminder();
+  assert.equal(result?.mode, 'disabled');
+  assert.match(result.message, /核实/);
+  assert.equal(appStore.getState().todos[0]?.id, 'todo-B');
+  assert.equal(scheduled.size, 0);
+  assert.deepEqual(appStore.getState().inAppReminders, []);
+});
+
+function receiveOptOut(revision: number) {
+  TestSocket.latest.onmessage?.({ data: JSON.stringify({ type: 'notifications.disabled', revision }) });
+}
+
+it('clears banners and native jobs on a private opt-out without advancing room events', async () => {
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  await scheduleTodoReminder(todo('C'), true, 'other');
+  const notifications = require('expo-notifications') as typeof import('expo-notifications');
+  mock.method(notifications, 'getPermissionsAsync', async () => ({ granted: false }));
+  mock.method(notifications, 'requestPermissionsAsync', async () => ({ granted: false }));
+  await scheduleTodoReminder(todo('C'), true, user.id);
+  assert.equal(appStore.getState().inAppReminders.length, 1);
+  receiveOptOut(12);
+  await setImmediate();
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+  assert.deepEqual(appStore.getState().inAppReminders, []);
+  assert.deepEqual([...scheduled.values()].map((item) => item.content.data.userId), ['other']);
+  message(4);
+  assert.equal(appStore.getState().overview?.eventSeq, 4);
+  const newer = privacyWrite(appStore.getState().user!, notificationKey, true);
+  mock.method(apiClient, 'getMe', async () => ({ user: newer }));
+  await appStore.refreshPrivacy();
+  receiveOptOut(12);
+  assert.equal(appStore.getState().user?.privacySettings[notificationKey], true);
+});
+
+it('revokes a native job when a newer opt-out arrives in the middle of OS scheduling', async () => {
+  const notifications = require('expo-notifications') as typeof import('expo-notifications');
+  const schedule = notifications.scheduleNotificationAsync;
+  const pending = deferred<void>();
+  const native = mock.method(notifications, 'scheduleNotificationAsync',
+    async (input: Parameters<typeof schedule>[0]) => {
+      await pending.promise;
+      return schedule(input);
+    });
+  const creating = createReminder();
+  await setImmediate();
+  assert.equal(native.mock.callCount(), 1);
+  receiveOptOut(1);
+  pending.resolve();
+  assert.equal((await creating)?.mode, 'disabled');
+  assert.equal(scheduled.size, 0);
+});
+
+for (const trigger of ['foreground', 'refresh']) {
+  it(`reconciles a missed remote opt-out on ${trigger}`, async () => {
+    await scheduleTodoReminder({ ...todo('B'), id: 'one' }, true, user.id);
+    mock.method(apiClient, 'getMe', async () => ({ user: privacyWrite(user, notificationKey, false) }));
+    if (trigger === 'foreground') appState.onChange('active');
+    else await appStore.refreshActivities();
+    await setImmediate();
+    assert.equal(appStore.getState().user?.privacySettings[notificationKey], false);
+    assert.equal(scheduled.size, 0);
+  });
+}
+
+it('does not authorize a reminder using a read from the previous login of the same account', async () => {
+  const read = deferred<{ user: typeof user }>();
+  mock.method(apiClient, 'getMe', () => read.promise);
+  const creating = createReminder();
+  await setImmediate();
+  await appStore.setAuthenticatedSession('session', user);
+  read.resolve({ user });
+  assert.equal((await creating)?.mode, 'disabled');
+  assert.equal(scheduled.size, 0);
+});
+
+it('still schedules a native reminder when consent is current', async () => {
+  assert.equal((await createReminder())?.mode, 'native');
+  assert.equal(scheduled.size, 1);
+});
+
 it('keeps the original opt-in version through a permission prompt and another setting update', async () => {
   const key = 'enableLocalNotifications';
   const remote = {
@@ -416,8 +611,7 @@ it('applies an acknowledged disable even if a newer enable failed', async () => 
   mock.method(apiClient, 'updateMe', async (input: Parameters<typeof apiClient.updateMe>[0]) => {
     if (input.privacySettings?.enableLocalNotifications) throw new Error('offline');
     await first.promise;
-    return { user: { ...user, privacyRevision: 1,
-      privacySettings: { ...user.privacySettings, enableLocalNotifications: false } } };
+    return { user: privacyWrite(user, 'enableLocalNotifications', false) };
   });
   const actions = renderHook(usePrivacyFeature);
   const disabling = actions.toggleSetting('enableLocalNotifications', false);
@@ -435,7 +629,7 @@ it('ignores a superseded enable response and a permission prompt from a previous
     const enabled = input.privacySettings!.enableLocalNotifications!;
     writes.push(enabled);
     if (enabled) return saved.promise;
-    return { user: { ...user, privacySettings: { ...user.privacySettings, enableLocalNotifications: false } } };
+    return { user: privacyWrite(user, 'enableLocalNotifications', false) };
   });
   const actions = renderHook(usePrivacyFeature);
   const enabling = actions.toggleSetting('enableLocalNotifications', true);
