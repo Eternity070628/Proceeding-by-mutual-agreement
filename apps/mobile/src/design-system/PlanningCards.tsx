@@ -1,14 +1,36 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, View, type DimensionValue } from 'react-native';
-import type { ActivityMember, BudgetGaugeCardProps, ConflictVoteCardProps, ItineraryStop, ProvenanceBadgeProps } from '@agree-then-go/domain';
-import { Banner, Card, Copy, Glyph } from './primitives';
+import type {
+  ActivityMember,
+  BudgetGaugeCardProps,
+  BudgetLineItem,
+  BudgetSummary,
+  ConflictVoteCardProps,
+  ItineraryStop,
+  PendingProposal,
+  ProvenanceBadgeProps,
+} from '@agree-then-go/domain';
+import { Banner, Button, Card, Copy, Glyph } from './primitives';
 import { color, metrics, radius, skin, space } from './theme';
+
+export const BUDGET_UNAVAILABLE_LABEL = '预算暂不可用';
 
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', maximumFractionDigits: 2, minimumFractionDigits: 0 });
 export const yuan = (n: number) => currency.format(n);
 const percent = (n: number): DimensionValue => Math.max(0, Math.min(100, n)) + '%' as DimensionValue;
 const sources = { user: '成员提交', 'rule-engine': '本地规则', deepseek: 'DeepSeek', qwen: '通义千问',
   doubao: '豆包', tavily: 'Tavily', 'open-meteo': 'Open-Meteo', amap: '高德地图' } as const;
+
+export function readCommitErrorReason(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || !('commitError' in value)) return null;
+  const err = value.commitError;
+  if (typeof err !== 'object' || err === null || !('reason' in err)) return null;
+  return typeof err.reason === 'string' && err.reason.trim() ? err.reason.trim() : null;
+}
+
+export function formatActivityListBudget(summary: BudgetSummary | null | undefined): string {
+  return summary == null ? BUDGET_UNAVAILABLE_LABEL : '人均 ' + yuan(summary.perPersonTotal);
+}
 
 export function ProvenanceBadge({ provenance }: ProvenanceBadgeProps) {
   return <View style={styles.tag}><Copy variant="small" tone="primary">{sources[provenance.source]}</Copy></View>;
@@ -24,10 +46,37 @@ export function MemberStack({ members }: { members: readonly ActivityMember[] })
   </View>;
 }
 
-export function BudgetGaugeCard({ summary, budgetLines, versionLabel }: BudgetGaugeCardProps) {
+export type AdaptiveBudgetGaugeCardProps = Omit<BudgetGaugeCardProps, 'summary' | 'budgetLines' | 'versionLabel'> & {
+  summary: BudgetSummary | null;
+  budgetLines?: readonly BudgetLineItem[];
+  versionLabel?: string | null;
+  unavailableReason?: string | null;
+};
+
+export function BudgetGaugeCard({
+  summary,
+  budgetLines = [],
+  versionLabel,
+  unavailableReason,
+}: AdaptiveBudgetGaugeCardProps) {
+  if (!summary) {
+    return <Card>
+      <View style={skin.spread}>
+        <Copy variant="title">人均预算</Copy>
+        {versionLabel ? <Copy variant="small" tone="muted">{versionLabel}</Copy> : null}
+      </View>
+      <Copy variant="title" tone="amber">{BUDGET_UNAVAILABLE_LABEL}</Copy>
+      <Copy variant="small" tone="muted">
+        {unavailableReason ?? '当前版本快照不可读，切换至可用方案后将恢复预算计算。'}
+      </Copy>
+    </Card>;
+  }
   const { ratios } = summary;
   return <Card>
-    <View style={skin.spread}><Copy variant="title">人均预算</Copy><Copy variant="small" tone="muted">{versionLabel}</Copy></View>
+    <View style={skin.spread}>
+      <Copy variant="title">人均预算</Copy>
+      {versionLabel ? <Copy variant="small" tone="muted">{versionLabel}</Copy> : null}
+    </View>
     <View style={skin.spread}>
       <Copy variant="number">{yuan(summary.perPersonTotal)}</Copy>
       <View><Copy variant="small" tone="muted">上限 {yuan(summary.budgetCap)}</Copy>
@@ -115,6 +164,43 @@ export function ConflictVoteCard({ conflict, voteGroup, submitting, onVote }: Co
       </Pressable>;
     })}
   </Card>;
+}
+
+export function ProposalDecisionControls({
+  proposal,
+  currentUserId,
+  canApprove,
+  unavailableReason,
+  error,
+  submittingProposalId,
+  onRespond,
+}: {
+  proposal: PendingProposal;
+  currentUserId: string | null;
+  canApprove: boolean;
+  unavailableReason?: string | null;
+  error?: string | null;
+  submittingProposalId: string | null;
+  onRespond: (proposalId: string, decision: 'approve' | 'reject') => void;
+}) {
+  const canRespond = proposal.status === 'pending' && currentUserId !== null &&
+    proposal.requiredMemberIds.includes(currentUserId);
+  const alreadyApproved = currentUserId !== null && proposal.approverIds.includes(currentUserId);
+  return <>
+    {proposal.status === 'pending' && !canApprove && <Banner tone="amber">
+      {unavailableReason
+        ? '当前版本不可读（' + unavailableReason + '），暂不可同意此提案，可先切换至可用方案或驳回。'
+        : '当前版本不可读，暂不可同意此提案，可先切换至可用方案或驳回。'}
+    </Banner>}
+    {error && <Banner>{error}</Banner>}
+    {canRespond && <>
+      <Button label={alreadyApproved ? '你已同意' : '同意提案'}
+        disabled={alreadyApproved || !canApprove} loading={submittingProposalId === proposal.id}
+        onPress={() => onRespond(proposal.id, 'approve')} />
+      <Button label="不同意" kind="secondary" disabled={submittingProposalId !== null}
+        onPress={() => onRespond(proposal.id, 'reject')} />
+    </>}
+  </>;
 }
 
 const styles = StyleSheet.create({

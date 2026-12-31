@@ -20,8 +20,9 @@ export default function Group() {
   return <Screen onRefresh={() => void group.refresh()}>
     <View style={skin.spread}><Copy variant="hero">群聊</Copy><MemberStack members={group.members} /></View>
     {!group.activityId ? <Notice icon="chatbubbles-outline" title="先选择一场活动" actionLabel="返回首页" action={() => router.navigate('/')} /> : <>
-      {(group.error || group.intakeError) && <Banner>{group.error || group.intakeError}</Banner>}
+      {!group.intakeError && group.error && <Banner>{group.error}</Banner>}
       <Card><Copy variant="title">协同问答</Copy>
+        {group.intakeError && <Banner>{group.intakeError}</Banner>}
         {next && intake ? <Question key={intake.id + '/' + next.key} question={next} busy={group.submittingQuestionKey !== null}
           answer={(choices, text) => group.submitIntakeAnswer(next.key, choices, text)} />
           : intake?.status === 'active' ? <Copy tone="muted">你的问答已完成，等待其他成员。</Copy>

@@ -1,10 +1,16 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { View } from 'react-native';
-import type { PendingProposal, PlanSnapshotPatch } from '@agree-then-go/domain';
+import type { PendingProposal, PlanCommit, PlanSnapshotPatch } from '@agree-then-go/domain';
 import { useConsensusFeature } from '../../src/features/collab-todo';
 import { useAppStore } from '../../src/services';
-import { ConflictVoteCard, MemberStack, yuan } from '../../src/design-system/PlanningCards';
+import {
+  ConflictVoteCard,
+  MemberStack,
+  ProposalDecisionControls,
+  readCommitErrorReason,
+  yuan,
+} from '../../src/design-system/PlanningCards';
 import { Banner, Button, Card, Copy, Field, IconButton, Notice, Screen, Sheet } from '../../src/design-system/primitives';
 import { skin } from '../../src/design-system/theme';
 
@@ -19,6 +25,9 @@ export default function Agree() {
   const [creating, setCreating] = useState(false);
   const voteCards = [...feature.conflictVoteCards].sort((a, b) => Number(!!b.voteGroup) - Number(!!a.voteGroup));
   const proposal = feature.pendingProposals.find((item) => item.id === selected);
+  const activeCommit: PlanCommit | null = overview?.activeCommit ?? null;
+  const commitErrorReason = readCommitErrorReason(overview);
+  const canCreateProposal = Boolean(activeCommit);
   const markRead = feature.markAsRead;
   useFocusEffect(useCallback(() => { if (unreadAgreeCount > 0) markRead(); }, [markRead, unreadAgreeCount]));
   const refresh = async () => {
@@ -39,7 +48,12 @@ export default function Agree() {
           <Notice icon="list-outline" title="暂无需要表决的冲突" detail="发起协同问答后，成员的分歧会出现在这里。"
             actionLabel="前往群聊" action={() => router.navigate('/group')} />}
         <View style={skin.spread}><Copy variant="heading">折中提案</Copy>
-          <IconButton label="发起提案" icon="add" onPress={() => setCreating(true)} /></View>
+          <IconButton label="发起提案" icon="add" disabled={!canCreateProposal} onPress={() => setCreating(true)} /></View>
+        {overview && !canCreateProposal && <Banner tone="amber">
+          {commitErrorReason
+            ? '当前版本不可读（' + commitErrorReason + '），暂不允许基于当前版本发起提案。'
+            : '当前版本不可读，暂不允许基于当前版本发起提案，请先切换至可用方案。'}
+        </Banner>}
         {feature.pendingProposals.length ? feature.pendingProposals.map((item) => <Card key={item.id}>
           <Copy variant="small" tone={item.status === 'merged' ? 'teal' : item.status === 'pending' ? 'amber' : 'muted'}>{statuses[item.status]}</Copy>
           <Copy variant="title">{item.title}</Copy><Copy tone="muted" lines={2}>{item.summary}</Copy>
@@ -57,17 +71,18 @@ export default function Agree() {
           <Copy variant="small" tone={proposal.approverIds.includes(m.userId) ? 'teal' : 'muted'}>
             {proposal.approverIds.includes(m.userId) ? '已同意' : proposal.rejectedIds.includes(m.userId) ? '不同意' : '待表态'}
           </Copy></View>)}
-      {feature.error && <Banner>{feature.error}</Banner>}
-      {proposal.status === 'pending' && user && proposal.requiredMemberIds.includes(user.id) && <>
-        <Button label={proposal.approverIds.includes(user.id) ? '你已同意' : '同意提案'}
-          disabled={proposal.approverIds.includes(user.id)} loading={feature.submittingProposalId === proposal.id}
-          onPress={() => void feature.respondProposal(proposal.id, 'approve')} />
-        <Button label="不同意" kind="secondary" disabled={feature.submittingProposalId !== null}
-          onPress={() => void feature.respondProposal(proposal.id, 'reject')} />
-      </>}
+      <ProposalDecisionControls
+        proposal={proposal}
+        currentUserId={user?.id ?? null}
+        canApprove={canCreateProposal}
+        unavailableReason={commitErrorReason}
+        error={feature.error}
+        submittingProposalId={feature.submittingProposalId}
+        onRespond={(id, decision) => void feature.respondProposal(id, decision)}
+      />
     </Sheet>}
-    {creating && overview && <CreateProposal onClose={() => setCreating(false)} create={feature.createProposal}
-      error={feature.error} notes={overview.activeCommit.snapshot.customNotes} />}
+    {creating && activeCommit && <CreateProposal onClose={() => setCreating(false)} create={feature.createProposal}
+      error={feature.error} notes={activeCommit.snapshot.customNotes} />}
   </Screen>;
 }
 
