@@ -34,10 +34,17 @@ const sendGroupMessageSchema = z.object({
 });
 
 const startGroupIntakeSchema = z.object({
-  questions: z.array(intakeQuestionSchema).min(1).max(6).optional(),
+  questions: z.array(intakeQuestionSchema.extend({
+    key: z.string().trim().min(1),
+    options: z.array(z.string().trim().min(1)).min(1),
+  })).min(1).max(6).refine(
+    (questions) => new Set(questions.map((q) => q.key)).size === questions.length,
+    '同一轮问答的题目标识不能重复',
+  ).optional(),
 });
 
 const answerGroupIntakeSchema = z.object({
+  intakeId: z.string({ required_error: '缺少问答轮次，请更新客户端后重试' }).trim().min(1, '缺少问答轮次'),
   questionKey: z.string().trim().min(1, '缺少题目标识'),
   selectedOptions: z.array(z.string()).default([]),
   customText: z.string().optional(),
@@ -191,6 +198,9 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
       if (!intakeRow) {
         throw new AppError(404, 'RESOURCE_NOT_FOUND', '当前活动尚未发起群内协同问答');
       }
+      if (intakeRow.id !== body.intakeId) {
+        throw new AppError(409, 'VALIDATION_ERROR', '问答轮次已更新，请刷新后重新作答');
+      }
       if (intakeRow.status !== 'active') {
         throw new AppError(409, 'VALIDATION_ERROR', '本轮问答已结束，请发起新一轮问答');
       }
@@ -203,6 +213,12 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
       const targetQuestion = questions.find((q) => q.key === body.questionKey);
       if (!targetQuestion) {
         throw new AppError(404, 'RESOURCE_NOT_FOUND', '未找到对应的协同问答题目');
+      }
+      const options = new Set(targetQuestion.options.map((option) => option.trim()));
+      if (normalized.selectedOptions.some((option) => !options.has(option)) ||
+          (!targetQuestion.multiSelect && normalized.selectedOptions.length > 1) ||
+          (!targetQuestion.allowCustomText && normalized.customText)) {
+        throw new AppError(400, 'VALIDATION_ERROR', '答案不符合当前题目的选项或填写要求');
       }
 
       const existingAnswer = ctx.db

@@ -53,7 +53,7 @@ export function useProfileFeature(): ProfileFeatureState {
           ...(input.nickname !== undefined ? { nickname: input.nickname.trim() } : {}),
           ...(input.bio !== undefined ? { bio: input.bio.trim() } : {}),
         });
-        appStore.setUser(updated);
+        await appStore.setUser(updated);
         setFeedback('个人资料已保存');
         return true;
       } catch (err) {
@@ -89,7 +89,7 @@ export function useProfileFeature(): ProfileFeatureState {
         const { user: updated } = await apiClient.updateMe({
           schedule: [nextSlot, ...user.schedule],
         });
-        appStore.setUser(updated);
+        await appStore.setUser(updated);
         setFeedback('已添加个人日程，后续规划将自动避撞');
         return true;
       } catch (err) {
@@ -113,7 +113,7 @@ export function useProfileFeature(): ProfileFeatureState {
         const { user: updated } = await apiClient.updateMe({
           schedule: user.schedule.filter((item) => item.id !== slotId),
         });
-        appStore.setUser(updated);
+        await appStore.setUser(updated);
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '删除个人日程失败');
@@ -153,7 +153,7 @@ export function useProfileFeature(): ProfileFeatureState {
         const { user: updated } = await apiClient.updateMe({
           preferences: [nextTag, ...user.preferences],
         });
-        appStore.setUser(updated);
+        await appStore.setUser(updated);
         setFeedback('已保存个人偏好');
         return true;
       } catch (err) {
@@ -177,7 +177,7 @@ export function useProfileFeature(): ProfileFeatureState {
         const { user: updated } = await apiClient.updateMe({
           preferences: user.preferences.filter((item) => item.id !== tagId),
         });
-        appStore.setUser(updated);
+        await appStore.setUser(updated);
         return true;
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : '删除偏好标签失败');
@@ -204,7 +204,7 @@ export function useProfileFeature(): ProfileFeatureState {
         activityTitle: input.activityTitle.trim(),
         takeaway: input.takeaway.trim(),
       });
-      appStore.setUser(updated);
+      await appStore.setUser(updated);
       setFeedback(
         input.extractPreference ? '已保存活动复盘并提炼至个人偏好库' : '已保存活动复盘记录',
       );

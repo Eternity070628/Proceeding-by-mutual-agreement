@@ -13,7 +13,8 @@ import {
 } from '@agree-then-go/domain';
 import type { DatabaseSync } from 'node:sqlite';
 import { authenticateToken, requireActivityMember } from '../auth/guards';
-import { generateId } from '../db/helpers';
+import { queryOne } from '../db/database';
+import { generateId, mapRowToPrivacy, type PrivacyRow } from '../db/helpers';
 import { AppError } from '../errors';
 
 interface ConnectedClient {
@@ -135,6 +136,20 @@ export class RealtimeHub {
         });
       }
 
+      // A reconnect can miss an opt-out even when the room sequence has no gaps.
+      const row = queryOne<PrivacyRow>(db,
+        'SELECT privacy_revision, privacy_revisions_json, privacy_settings_json FROM users WHERE id = ?',
+        userId,
+      );
+      if (row) {
+        const user = mapRowToPrivacy(row);
+        if (!user.privacySettings.enableLocalNotifications) {
+          this.sendFrame(socket, {
+            type: 'notifications.disabled', revision: user.privacyRevisions.enableLocalNotifications,
+          });
+        }
+      }
+
       socket.on('message', (rawData) => {
         client.alive = true;
         try {
@@ -196,6 +211,17 @@ export class RealtimeHub {
     }
 
     return event;
+  }
+
+  // Account-scoped revocation, never a room event or part of its sequence.
+  public notifyRemindersDisabled(userId: string, revision: number): void {
+    for (const clients of this.rooms.values()) {
+      for (const client of clients) {
+        if (client.userId === userId) {
+          this.sendFrame(client.socket, { type: 'notifications.disabled', revision });
+        }
+      }
+    }
   }
 
   public closeDeletedRoom(activityId: string): void {

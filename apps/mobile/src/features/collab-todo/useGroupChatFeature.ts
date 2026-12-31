@@ -112,6 +112,7 @@ export function useGroupChatFeature(): GroupChatFeatureState {
     [activityId],
   );
 
+  const intakeId = group?.groupIntake?.id;
   const submitIntakeAnswer = useCallback(
     async (
       questionKey: string,
@@ -123,6 +124,10 @@ export function useGroupChatFeature(): GroupChatFeatureState {
         return false;
       }
 
+      if (!intakeId || appStore.getState().group?.groupIntake?.id !== intakeId) {
+        setIntakeError('问答轮次已更新，请刷新后重新作答');
+        return false;
+      }
       try {
         validateIntakeAnswer(selectedOptions, customText);
       } catch (err) {
@@ -139,6 +144,7 @@ export function useGroupChatFeature(): GroupChatFeatureState {
       try {
         const current = appStore.activityGuard(activityId);
         const res = await apiClient.answerGroupIntake(activityId, {
+          intakeId,
           questionKey,
           selectedOptions,
           customText,
@@ -157,7 +163,7 @@ export function useGroupChatFeature(): GroupChatFeatureState {
         setSubmittingQuestionKey(null);
       }
     },
-    [activityId],
+    [activityId, intakeId],
   );
 
   return {

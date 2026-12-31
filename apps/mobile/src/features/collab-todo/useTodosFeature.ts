@@ -3,6 +3,7 @@ import type { TodoItem, TodoSummary } from '@agree-then-go/domain';
 import { apiClient, ApiClientError, appStore, useAppStore } from '../../services';
 import {
   cancelTodoReminders,
+  requestNotificationPermission,
   scheduleTodoReminder,
   type ScheduleReminderResult,
 } from '../../system/notifications';
@@ -45,7 +46,24 @@ async function scheduleCurrentReminder(todoId: string, userId: string): Promise<
   if (!current || current.done || user?.id !== userId) {
     return { scheduled: false, mode: 'disabled', message: '待办已完成或移除，无需提醒' };
   }
-  return scheduleTodoReminder(current, user.privacySettings.enableLocalNotifications, userId);
+  if (!user.privacySettings.enableLocalNotifications) {
+    return { scheduled: false, mode: 'disabled', message: '已在隐私中心关闭本地提醒推送' };
+  }
+  const selected = appStore.activityGuard(current.activityId);
+  const stillPending = () => selected() && appStore.getState().todos.some((item) =>
+    item.id === todoId && !item.done);
+  // The permission dialog can outlive the activity or a remote opt-out. Check afterwards,
+  // outside the native queue so checking consent can safely await cancellation.
+  const permission = await requestNotificationPermission();
+  if (!stillPending() || !await appStore.refreshPrivacy()) {
+    return { scheduled: false, mode: 'disabled', message: '未能核实当前提醒设置，本次未安排提醒' };
+  }
+  const verified = appStore.getState().user;
+  const isCurrent = () => stillPending() && appStore.getState().user?.privacyRevisions.enableLocalNotifications
+    === verified?.privacyRevisions.enableLocalNotifications;
+  return scheduleTodoReminder(current, !!verified?.privacySettings.enableLocalNotifications, userId, {
+    permission, isCurrent,
+  });
 }
 
 export function useTodosFeature(): TodosFeatureState {
