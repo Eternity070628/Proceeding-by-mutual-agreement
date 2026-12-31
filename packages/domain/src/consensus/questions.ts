@@ -1,6 +1,6 @@
 import type { ActivityCategory, IntakeQuestion } from '../types';
 import { ConsensusDomainError } from './errors';
-import { groupAnswerWindows, parseTimeRanges } from './dimensionAnalyzers';
+import { groupAnswerWindows } from './dimensionAnalyzers';
 
 export interface NormalizedIntakeAnswer {
   selectedOptions: string[];
@@ -65,9 +65,7 @@ export function validateGroupTimeAnswer(
       'VALIDATION_ERROR', '本题不支持自填时间，请选择已有选项', 'customText',
     );
   }
-  const invalidClock = /\d[:：]\d/.test(customText) && !parseTimeRanges([customText], true).length;
-  const knownWindows = !selectedOptions.length || parseTimeRanges(selectedOptions).length > 0;
-  if (invalidClock || (knownWindows && !groupAnswerWindows(selectedOptions, customText).length)) {
+  if (groupAnswerWindows(selectedOptions, customText)?.length === 0) {
     throw new ConsensusDomainError(
       'VALIDATION_ERROR', '请填写有效的可用时段，例如 09:00-12:00', 'customText',
     );

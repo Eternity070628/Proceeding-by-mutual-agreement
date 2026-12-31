@@ -115,7 +115,7 @@ function classifySingleDimension(
 
   if (dimension === 'time') {
     const windows = members.map(({ userId }) => (byUser.get(userId) ?? []).flatMap(
-      ({ selectedOptions, customText }) => groupAnswerWindows(selectedOptions, customText),
+      ({ selectedOptions, customText }) => groupAnswerWindows(selectedOptions, customText) ?? [],
     ));
     const compatible = windows.every((ranges) => ranges.length > 0)
       ? hasCommonRange(windows, 'half-open')

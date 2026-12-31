@@ -38,6 +38,40 @@ describe('Intake validation and question generation', () => {
     }
   });
 
+  it('accepts a meeting time as a note without treating it as an availability window', () => {
+    const time = createGroupIntakeQuestions('outing')[0]!;
+    const morning = time.options.slice(0, 1);
+    for (const text of ['10:00 集合', '10：00 集合', '06:30 集合', '9:05 到站，10:00 集合']) {
+      const answer = validateIntakeAnswer(morning, text);
+      validateGroupTimeAnswer(time, answer);
+      assert.equal(answer.customText, text);
+      assert.deepEqual(answer.selectedOptions, morning);
+    }
+    for (const text of ['10:00 集合', '10：00 集合']) {
+      assert.throws(() => validateGroupTimeAnswer(time, validateIntakeAnswer([], text)));
+    }
+    validateGroupTimeAnswer(time, validateIntakeAnswer([], '09:00-12:00，10:00 集合'));
+    const custom = { ...time, options: ['第一场'] };
+    validateGroupTimeAnswer(custom, validateIntakeAnswer(custom.options, '06:30 集合'));
+    assert.throws(() => validateGroupTimeAnswer(custom, validateIntakeAnswer(custom.options, '25:00')));
+  });
+
+  it('rejects invalid clocks even alongside a valid time, keyword or interval', () => {
+    const time = createGroupIntakeQuestions('outing')[0]!;
+    const selected = time.options.slice(0, 1);
+    for (const text of [
+      '10:99 集合', '上午 24：00', '10:00 集合，25:00 返回',
+      '09:00-11:00，10：60 集合', '10:00 集合，11:00-09:00', '10:00-11:5',
+    ]) {
+      assert.throws(
+        () => validateGroupTimeAnswer(time, validateIntakeAnswer(selected, text)),
+        (err: unknown) => err instanceof ConsensusDomainError &&
+          err.code === 'VALIDATION_ERROR' && err.field === 'customText',
+        text,
+      );
+    }
+  });
+
   it('rejects empty selectedOptions and blank customText with INTAKE_EMPTY_ANSWER', () => {
     assert.throws(
       () => validateIntakeAnswer([], '   '),
@@ -123,6 +157,9 @@ describe('Conflict classification precision', () => {
     assert.equal(compare('10:00-11:00 忙', '11:00-12:00'), 'compatible_diff');
     assert.equal(compare('10:00-11:00 忙', '下午'), 'compatible_diff');
     assert.equal(compare('晚上再联系', '晚上'), 'hard_conflict');
+    assert.equal(compare('19:00 集合', '晚上'), 'hard_conflict');
+    assert.equal(compare('10：00 集合', '下午'), 'compatible_diff');
+    assert.equal(compare('只限上午，10:00 集合', '下午'), 'hard_conflict');
   });
 
   it('parses custom currency ranges with units on either endpoint and decimal amounts', () => {

@@ -4,6 +4,37 @@ import { createGroupIntakeQuestions, type GroupIntakeState } from '@agree-then-g
 import { createTestServerHarness } from './fixtures/serverFixtures';
 import { activitiesPath, createActivity, registerPair } from './fixtures/laneD';
 
+test('群时间题允许勾选后备注集合时刻，错误时刻可在同轮纠正', async (t) => {
+  const server = await createTestServerHarness();
+  t.after(server.cleanup);
+  const { owner: { token } } = await registerPair(server);
+  const { id } = await createActivity(server, token);
+  const path = activitiesPath + '/' + id + '/group/intake';
+  const question = createGroupIntakeQuestions('outing')[0]!;
+  type Result = { groupIntake: GroupIntakeState; eventSeq: number };
+  const start = await server.requestJson<Result>('POST', path + '/start', {
+    token, body: { questions: [question] },
+  });
+  assert.ok(start.payload.ok);
+  const { groupIntake, eventSeq } = start.payload.data;
+  const selectedOptions = question.options.slice(0, 1);
+  const answer = (customText: string) => server.requestJson<Result>('POST', path + '/answer', {
+    token, body: { intakeId: groupIntake.id, questionKey: question.key, selectedOptions, customText },
+  });
+  const broadcast = t.mock.method(server.built.ctx.hub, 'broadcast');
+  assert.equal((await answer('10:99 集合')).status, 400);
+  assert.equal(broadcast.mock.callCount(), 0);
+  const fixed = await answer('10：00 集合');
+  assert.equal(fixed.status, 200);
+  assert.ok(fixed.payload.ok);
+  assert.equal(fixed.payload.data.eventSeq, eventSeq + 1);
+  const saved = fixed.payload.data.groupIntake.questions[0]?.memberAnswers[0];
+  assert.equal(saved?.customText, '10：00 集合');
+  assert.deepEqual(saved.selectedOptions, selectedOptions);
+  assert.equal(saved.locked, true);
+  assert.equal((await answer('10:00 集合')).status, 409);
+});
+
 test('群时间题在写入前拒绝无效答案，同轮可纠正且只锁定一次', async (t) => {
   const server = await createTestServerHarness();
   t.after(server.cleanup);
