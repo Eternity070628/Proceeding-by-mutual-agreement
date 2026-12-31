@@ -14,6 +14,7 @@ export interface RealtimeRoomCallbacks {
   onStateChange?: (state: WsConnectionState) => void;
   onEvent?: (event: AnyRealtimeEvent) => void;
   onActivityDeleted?: (activityId: string) => void;
+  onNotificationsDisabled?: (revision: number) => void;
   onResyncRequired?: (activityId: string, currentSeq: number) => Promise<void> | void;
   onResyncFailed?: (activityId: string) => void;
 }
@@ -165,6 +166,13 @@ export class RealtimeRoomManager {
       const pong: WsClientFrame = { type: 'pong', timestamp: new Date().toISOString() };
       if (this.socket && this.socket.readyState === 1) {
         this.socket.send(JSON.stringify(pong));
+      }
+      return;
+    }
+
+    if (frame.type === 'notifications.disabled') {
+      if (Number.isSafeInteger(frame.revision) && frame.revision >= 0) {
+        this.callbacks.onNotificationsDisabled?.(frame.revision);
       }
       return;
     }

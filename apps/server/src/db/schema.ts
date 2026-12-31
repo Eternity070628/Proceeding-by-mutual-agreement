@@ -11,6 +11,8 @@ export function initializeSchema(db: DatabaseSync): void {
       avatar_color TEXT NOT NULL,
       bio TEXT NOT NULL DEFAULT '',
       privacy_settings_json TEXT NOT NULL,
+      privacy_revision INTEGER NOT NULL DEFAULT 0,
+      privacy_revisions_json TEXT NOT NULL DEFAULT '{}',
       schedule_json TEXT NOT NULL DEFAULT '[]',
       preferences_json TEXT NOT NULL DEFAULT '[]',
       recaps_json TEXT NOT NULL DEFAULT '[]',
@@ -200,6 +202,14 @@ export function initializeSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_todos_activity
       ON todos(activity_id, done, created_at);
   `);
+
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  if (!userColumns.some((column) => column.name === 'privacy_revision')) {
+    db.exec('ALTER TABLE users ADD COLUMN privacy_revision INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!userColumns.some((column) => column.name === 'privacy_revisions_json')) {
+    db.exec("ALTER TABLE users ADD COLUMN privacy_revisions_json TEXT NOT NULL DEFAULT '{}'");
+  }
 
   // A legacy proposal's original branch cannot be inferred from today's active pointer.
   const columns = db.prepare('PRAGMA table_info(pending_proposals)').all();
