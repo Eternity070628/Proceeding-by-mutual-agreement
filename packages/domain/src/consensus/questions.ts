@@ -1,5 +1,6 @@
 import type { ActivityCategory, IntakeQuestion } from '../types';
 import { ConsensusDomainError } from './errors';
+import { groupAnswerWindows, parseTimeRanges } from './dimensionAnalyzers';
 
 export interface NormalizedIntakeAnswer {
   selectedOptions: string[];
@@ -46,6 +47,31 @@ export function validateIntakeAnswer(
     customText: normalizedCustom,
     combinedAnswers,
   };
+}
+
+/** Check the current time question before locking. A note can accompany a valid choice. */
+export function validateGroupTimeAnswer(
+  question: IntakeQuestion,
+  { selectedOptions, customText }: NormalizedIntakeAnswer,
+): void {
+  if ((!question.multiSelect && selectedOptions.length > 1) ||
+      selectedOptions.some((value) => !question.options.some((option) => option.trim() === value))) {
+    throw new ConsensusDomainError(
+      'VALIDATION_ERROR', '请按本题要求选择有效的时间选项', 'selectedOptions',
+    );
+  }
+  if (customText && !question.allowCustomText) {
+    throw new ConsensusDomainError(
+      'VALIDATION_ERROR', '本题不支持自填时间，请选择已有选项', 'customText',
+    );
+  }
+  const invalidClock = /\d[:：]\d/.test(customText) && !parseTimeRanges([customText], true).length;
+  const knownWindows = !selectedOptions.length || parseTimeRanges(selectedOptions).length > 0;
+  if (invalidClock || (knownWindows && !groupAnswerWindows(selectedOptions, customText).length)) {
+    throw new ConsensusDomainError(
+      'VALIDATION_ERROR', '请填写有效的可用时段，例如 09:00-12:00', 'customText',
+    );
+  }
 }
 
 const ACTIVITY_OPTIONS_BY_CATEGORY: Record<ActivityCategory, string[]> = {

@@ -4,6 +4,7 @@ import {
   createInitialPlanSnapshot,
   createPlanCommit,
   deriveBudgetSummary,
+  type Activity,
   type ActivityListItem,
   type ActivityOverview,
 } from '@agree-then-go/domain';
@@ -14,6 +15,7 @@ import { computeNegotiationSummary, loadLatestGroupIntake } from '../db/consensu
 import {
   computeTodoSummary,
   extractInviteCode,
+  findPlanCommit,
   generateId,
   generateInviteCode,
   incrementActivityEventSeq,
@@ -21,7 +23,7 @@ import {
   mapRowToActivity,
   mapRowToPendingProposal,
   type PendingProposalRow,
-  mapRowToPlanCommit,
+  readPlanCommit,
   mapRowToTodoItem,
   type ActivityRow,
   type PlanCommitRow,
@@ -109,6 +111,17 @@ function addActivityMember(ctx: ServerContext, activityId: string, userId: strin
   return result.member;
 }
 
+function readActiveVersion(ctx: ServerContext, activity: Activity) {
+  const { activeCommitId: commitId, id: activityId } = activity;
+  if (commitId === null) return undefined;
+  const row = findPlanCommit(ctx.db, activityId, commitId);
+  if (row) return readPlanCommit(row);
+  return {
+    commit: null,
+    commitError: { activityId, commitId, reason: '找不到当前版本快照' },
+  };
+}
+
 export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext): void {
   app.get('/api/v1/activities', async (request, reply) => {
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
@@ -127,35 +140,27 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
       const activity = mapRowToActivity(row);
       const members = listActivityMembers(ctx.db, activity.id);
 
-      const commitRow = activity.activeCommitId
-        ? (ctx.db
-            .prepare('SELECT * FROM plan_commits WHERE id = ?')
-            .get(activity.activeCommitId) as PlanCommitRow | undefined)
-        : undefined;
+      const result = readActiveVersion(ctx, activity);
+      const snapshot = result ? result.commit?.snapshot : createInitialPlanSnapshot({
+        title: activity.title,
+        dateLabel: activity.dateLabel,
+        memberCount: members.length || 1,
+        budgetCap: activity.budgetCap,
+      });
 
-      const activeCommit = commitRow ? mapRowToPlanCommit(commitRow) : null;
-      const snapshot =
-        activeCommit?.snapshot ??
-        createInitialPlanSnapshot({
-          title: activity.title,
-          dateLabel: activity.dateLabel,
-          memberCount: members.length || 1,
-          budgetCap: activity.budgetCap,
-        });
-
-      const budgetSummary = deriveBudgetSummary(snapshot);
       const todoCountRow = ctx.db
         .prepare('SELECT COUNT(*) AS cnt FROM todos WHERE activity_id = ? AND done = 0')
         .get(activity.id) as { cnt?: number };
 
       return {
-        activity: { ...activity, budgetCap: snapshot.budgetCap },
+        activity: snapshot ? { ...activity, budgetCap: snapshot.budgetCap } : activity,
         memberCount: members.length,
         confirmedCount: members.filter((m) => m.confirmed).length,
-        budgetSummary,
+        budgetSummary: snapshot ? deriveBudgetSummary(snapshot) : null,
+        commitError: result?.commitError,
         pendingTodoCount: Number(todoCountRow?.cnt ?? 0),
-        activeVersionLabel: activeCommit?.versionLabel ?? null,
-        activeShortHash: activeCommit?.shortHash ?? null,
+        activeVersionLabel: result?.commit?.versionLabel ?? null,
+        activeShortHash: result?.commit?.shortHash ?? null,
       };
     });
 
@@ -269,22 +274,17 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
     const params = request.params as { id: string };
     const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
 
-    const commitRow = activity.activeCommitId
-      ? (ctx.db
-          .prepare('SELECT * FROM plan_commits WHERE id = ?')
-          .get(activity.activeCommitId) as PlanCommitRow | undefined)
-      : (ctx.db
-          .prepare(
-            'SELECT * FROM plan_commits WHERE activity_id = ? ORDER BY created_at DESC LIMIT 1',
-          )
-          .get(activity.id) as PlanCommitRow | undefined);
-
-    if (!commitRow) {
-      throw new AppError(404, 'RESOURCE_NOT_FOUND', '活动尚无有效方案版本快照');
+    let result = readActiveVersion(ctx, activity);
+    if (!result) {
+      const latest = queryOne<PlanCommitRow>(
+        ctx.db, 'SELECT * FROM plan_commits WHERE activity_id = ? ORDER BY created_at DESC LIMIT 1',
+        activity.id,
+      );
+      if (!latest) throw new AppError(404, 'RESOURCE_NOT_FOUND', '活动尚无有效方案版本快照');
+      result = readPlanCommit(latest);
     }
 
-    const activeCommit = mapRowToPlanCommit(commitRow);
-    const budgetSummary = deriveBudgetSummary(activeCommit.snapshot);
+    const { commit: activeCommit, commitError } = result;
     const members = listActivityMembers(ctx.db, activity.id);
 
     const todoRows = queryAll<TodoRow>(
@@ -296,9 +296,10 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
     const negotiationSummary = computeNegotiationSummary(ctx.db, activity.id);
 
     const overview: ActivityOverview = {
-      activity: { ...activity, budgetCap: activeCommit.snapshot.budgetCap },
+      activity: activeCommit ? { ...activity, budgetCap: activeCommit.snapshot.budgetCap } : activity,
       activeCommit,
-      budgetSummary,
+      budgetSummary: activeCommit ? deriveBudgetSummary(activeCommit.snapshot) : null,
+      commitError,
       members,
       weather: null,
       todoSummary,
@@ -306,7 +307,7 @@ export function registerActivityRoutes(app: FastifyInstance, ctx: ServerContext)
       eventSeq: activity.eventSeq,
     };
 
-    return sendOk(reply, overview, activeCommit.provenance);
+    return sendOk(reply, overview, activeCommit?.provenance);
   });
 
   app.delete('/api/v1/activities/:id', async (request, reply) => {

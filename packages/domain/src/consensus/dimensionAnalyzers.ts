@@ -27,18 +27,24 @@ export function hasCommonToken(answerSets: readonly (readonly string[])[]): bool
 }
 
 // Time windows are half-open. A shared endpoint alone gives no time to meet.
-export function parseTimeRanges(answers: readonly string[]): Interval[] {
+// Intake must not turn an invalid interval into a broad keyword match.
+export function parseTimeRanges(answers: readonly string[], strict = false): Interval[] {
   const ranges: Interval[] = [];
   for (const text of answers) {
     const windows = text.matchAll(
-      /\b([01]?\d|2[0-3])[:：]([0-5]\d)\s*[-~～到至–—]\s*([01]?\d|2[0-3])[:：]([0-5]\d)\b/g,
+      /\b(\d{1,2})[:：](\d{2})\s*[-~～到至–—]\s*(\d{1,2})[:：](\d{2})\b/g,
     );
     let explicit = false;
     for (const [, h1, m1, h2, m2] of windows) {
+      if (Number(h1) > 23 || Number(h2) > 23 || Number(m1) > 59 || Number(m2) > 59) {
+        if (strict) return [];
+        continue;
+      }
       explicit = true;
       const min = Number(h1) * 60 + Number(m1);
       const max = Number(h2) * 60 + Number(m2);
       if (min < max) ranges.push({ min, max });
+      else if (strict) return [];
     }
     if (explicit) continue;
 
@@ -48,6 +54,40 @@ export function parseTimeRanges(answers: readonly string[]): Interval[] {
     if (/傍晚|晚上|夜场|晚间|\b(?:1[89]|2[0-3]):\d{2}/.test(text)) ranges.push({ min: 1080, max: 1440 });
   }
   return ranges;
+}
+
+/** Restrict selected windows only for explicit limits. Ordinary notes never expand them. */
+export function groupAnswerWindows(selected: readonly string[], note: string): Interval[] {
+  const choices = parseTimeRanges(selected);
+  const limits: Interval[] = [];
+  const busy: Interval[] = [];
+  for (const part of note.split(/[，,；;。\n]/)) {
+    const text = part.trim();
+    const ranges = parseTimeRanges([text], true);
+    if (/^(?:忙|没空|不可用|有事)|(?:[^不]忙碌?|没空|不可用|有事)$/.test(text)) {
+      busy.push(...ranges);
+    } else if (!selected.length || /^(?:只限|只能|仅限|仅能|只可以)/.test(text)) {
+      limits.push(...ranges);
+    }
+  }
+  const available = choices.length && limits.length
+    ? intersectRanges([choices, limits], 'half-open')
+    : union(choices.length ? choices : limits);
+  const blocked = union(busy);
+  const free: Interval[] = [];
+  let i = 0;
+  for (const { min, max } of available) {
+    let start = min;
+    while (i < blocked.length && blocked[i]!.min < max) {
+      const gap = blocked[i]!;
+      if (gap.min > start) free.push({ min: start, max: gap.min });
+      start = Math.max(start, gap.max);
+      if (start >= max) break;
+      i++;
+    }
+    if (start < max) free.push({ min: start, max });
+  }
+  return free;
 }
 
 export function extractActivityPoles(answers: readonly string[]): Set<ActivityPole> {
@@ -128,6 +168,10 @@ function union(ranges: Interval[]): Interval[] {
 
 // Combine each person's alternatives before intersecting across the whole group.
 export function hasCommonRange(choices: Interval[][], endpoints: 'closed' | 'half-open'): boolean {
+  return intersectRanges(choices, endpoints).length > 0;
+}
+
+function intersectRanges(choices: Interval[][], endpoints: 'closed' | 'half-open'): Interval[] {
   let common = union(choices[0] ?? []);
   for (const ranges of choices.slice(1)) {
     const next: Interval[] = [];
@@ -143,10 +187,10 @@ export function hasCommonRange(choices: Interval[][], endpoints: 'closed' | 'hal
       if (a.max <= b.max) i++;
       if (b.max <= a.max) j++;
     }
-    if (!next.length) return false;
+    if (!next.length) return [];
     common = next;
   }
-  return common.length > 0;
+  return common;
 }
 
 export function hasFoodHardConflict(positions: readonly MemberPosition[]): boolean {

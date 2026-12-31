@@ -8,7 +8,7 @@ import type {
 import {
   buildVoteOptionsFromPositions,
   extractActivityPoles,
-  parseTimeRanges,
+  groupAnswerWindows,
   hasCommonToken,
   hasExactIntersection,
   hasFoodHardConflict,
@@ -114,7 +114,9 @@ function classifySingleDimension(
   const exactOverlap = hasExactIntersection(answerLists);
 
   if (dimension === 'time') {
-    const windows = answerLists.map(parseTimeRanges);
+    const windows = members.map(({ userId }) => (byUser.get(userId) ?? []).flatMap(
+      ({ selectedOptions, customText }) => groupAnswerWindows(selectedOptions, customText),
+    ));
     const compatible = windows.every((ranges) => ranges.length > 0)
       ? hasCommonRange(windows, 'half-open')
       : exactOverlap;

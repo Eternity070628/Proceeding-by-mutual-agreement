@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { queryOne } from './database';
 import {
   DEFAULT_PRIVACY_SETTINGS,
   type Activity,
   type ActivityCategory,
   type ActivityMember,
+  type CommitReadError,
   type GroupMessage,
   type PendingProposal,
   type PlanBranchName,
@@ -227,20 +229,35 @@ export interface PlanCommitRow {
   created_at: string;
 }
 
-export function mapRowToPlanCommit(row: PlanCommitRow): PlanCommit {
-  const emptySnapshot = {
-    title: '',
-    dateLabel: '',
-    memberCount: 1,
-    budgetCap: 0,
-    totalDistanceKm: 0,
-    intensityLabel: '',
-    weatherSummary: '',
-    stops: [],
-    budgetLines: [],
-    customNotes: [],
-  };
-  return {
+/** Never follow a damaged pointer into a different activity. */
+export function findPlanCommit(
+  db: DatabaseSync,
+  activityId: string,
+  commitId: string | null,
+): PlanCommitRow | undefined {
+  return commitId === null ? undefined : queryOne<PlanCommitRow>(
+    db, 'SELECT * FROM plan_commits WHERE id = ? AND activity_id = ?', commitId, activityId,
+  );
+}
+
+type CommitReadResult =
+  | { commit: PlanCommit; commitError?: never }
+  | { commit: null; commitError: CommitReadError };
+
+/** Preserve decode failure without exposing stored JSON or validation details. */
+export function readPlanCommit(row: PlanCommitRow): CommitReadResult {
+  const snapshot = parseJsonWithSchema(row.snapshot_json, planSnapshotSchema, null);
+  if (!snapshot) {
+    return {
+      commit: null,
+      commitError: {
+        activityId: row.activity_id,
+        commitId: row.id,
+        reason: '版本快照无法解析或格式不兼容',
+      },
+    };
+  }
+  const commit: PlanCommit = {
     id: row.id,
     versionLabel: row.version_label,
     shortHash: row.short_hash,
@@ -251,12 +268,13 @@ export function mapRowToPlanCommit(row: PlanCommitRow): PlanCommit {
     createdAt: row.created_at,
     message: row.message,
     diffLines: parseJsonWithSchema(row.diff_json, z.array(diffLineSchema), []),
-    snapshot: parseJsonWithSchema(row.snapshot_json, planSnapshotSchema, emptySnapshot),
+    snapshot,
     provenance: parseJsonWithSchema(row.provenance_json, provenanceSchema, {
       source: 'user',
       updatedAt: row.created_at,
     }),
   };
+  return { commit };
 }
 
 export interface PendingProposalRow {

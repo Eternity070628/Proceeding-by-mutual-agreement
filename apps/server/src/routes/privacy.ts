@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type {
+  CommitReadError,
   Friendship,
   PlanCommit,
   PrivacyExportArchive,
@@ -10,7 +11,7 @@ import { requireAuth } from '../auth/guards';
 import { queryAll, queryOne } from '../db/database';
 import {
   mapRowToActivity,
-  mapRowToPlanCommit,
+  readPlanCommit,
   mapRowToTodoItem,
   mapRowToUserProfile,
   type ActivityRow,
@@ -69,7 +70,8 @@ export function registerPrivacyRoutes(app: FastifyInstance, ctx: ServerContext):
     const activities = activityRows.map(mapRowToActivity);
     const activityIds = activities.map((a) => a.id);
 
-    let commits: PlanCommit[] = [];
+    const commits: PlanCommit[] = [];
+    const commitErrors: CommitReadError[] = [];
     let todos: TodoItem[] = [];
 
     if (activityIds.length > 0) {
@@ -81,7 +83,11 @@ export function registerPrivacyRoutes(app: FastifyInstance, ctx: ServerContext):
          ORDER BY created_at ASC`,
         ...activityIds,
       );
-      commits = commitRows.map(mapRowToPlanCommit);
+      for (const row of commitRows) {
+        const result = readPlanCommit(row);
+        if (result.commit) commits.push(result.commit);
+        else commitErrors.push(result.commitError);
+      }
 
       const todoRows = queryAll<TodoRow>(
         ctx.db,
@@ -99,6 +105,7 @@ export function registerPrivacyRoutes(app: FastifyInstance, ctx: ServerContext):
       friends,
       activities,
       commits,
+      ...(commitErrors.length ? { commitErrors } : {}),
       todos,
     };
 

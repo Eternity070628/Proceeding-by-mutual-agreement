@@ -531,11 +531,17 @@ class AppStore {
     const members = initialRoster && initialRosterSeq > latestRoster.eventSeq
       ? initialRoster : latestRoster.members;
     const viewerId = this.state.user?.id ?? null;
+    const activeCommit = overview.commitError || overview.budgetSummary === null
+      ? null
+      : overview.activeCommit;
     const normalizedOverview: ActivityOverview = {
       ...overview,
       members,
-      activity: { ...overview.activity, budgetCap: overview.activeCommit.snapshot.budgetCap },
-      budgetSummary: deriveBudgetSummary(overview.activeCommit.snapshot),
+      activeCommit,
+      activity: activeCommit
+        ? { ...overview.activity, budgetCap: activeCommit.snapshot.budgetCap }
+        : overview.activity,
+      budgetSummary: activeCommit ? deriveBudgetSummary(activeCommit.snapshot) : null,
       negotiationSummary: {
         ...overview.negotiationSummary,
         pendingProposalCount: consensus.pendingProposals.filter((p) => p.status === 'pending').length,
@@ -567,8 +573,9 @@ class AppStore {
         activity: normalizedOverview.activity,
         ...memberCounts(normalizedOverview.members),
         budgetSummary: normalizedOverview.budgetSummary,
-        activeVersionLabel: overview.activeCommit.versionLabel,
-        activeShortHash: overview.activeCommit.shortHash,
+        commitError: overview.commitError,
+        activeVersionLabel: activeCommit?.versionLabel ?? null,
+        activeShortHash: activeCommit?.shortHash ?? null,
         pendingTodoCount: withTodos.todoSummary.pendingCount,
       } : item),
       overview: { ...normalizedOverview, todoSummary: withTodos.todoSummary },

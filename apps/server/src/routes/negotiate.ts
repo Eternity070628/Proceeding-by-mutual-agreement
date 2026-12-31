@@ -21,11 +21,12 @@ import {
   listActivityVoteGroups,
 } from '../db/consensusQueries';
 import {
+  findPlanCommit,
   generateId,
   incrementActivityEventSeq,
   listActivityMembers,
   mapRowToPendingProposal,
-  mapRowToPlanCommit,
+  readPlanCommit,
   parseJsonWithSchema,
   type PendingProposalRow,
   type PlanCommitRow,
@@ -91,7 +92,22 @@ function nextVersionLabelForBranch(
   return branchName === 'plan-b' ? `plan-b-v${nextIndex}` : `v${nextIndex}`;
 }
 
+// A write must never fork, merge or broadcast a synthetic zero-budget snapshot.
+function requireReadableCommit(row: PlanCommitRow): PlanCommit {
+  const result = readPlanCommit(row);
+  if (!result.commit) throw new AppError(409, 'VALIDATION_ERROR', result.commitError.reason);
+  return result.commit;
+}
+
 export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext): void {
+  function proposalBase(activityId: string, commitId: string | null): PlanCommit {
+    const row = findPlanCommit(ctx.db, activityId, commitId);
+    if (!row) {
+      throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '当前活动缺少可供提案使用的基准版本');
+    }
+    return requireReadableCommit(row);
+  }
+
   app.get('/api/v1/activities/:id/consensus', async (request, reply) => {
     const authUser = requireAuth(ctx.db, ctx.config.jwtSecret, request);
     const params = request.params as { id: string };
@@ -102,12 +118,8 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
     const voteGroups = listActivityVoteGroups(ctx.db, activity.id, authUser.id);
     const pendingProposals = listActivityProposals(ctx.db, activity.id);
 
-    const activeCommitRow = activity.activeCommitId
-      ? (ctx.db
-          .prepare('SELECT * FROM plan_commits WHERE id = ?')
-          .get(activity.activeCommitId) as PlanCommitRow | undefined)
-      : undefined;
-    const activeCommit = activeCommitRow ? mapRowToPlanCommit(activeCommitRow) : null;
+    const activeCommitRow = findPlanCommit(ctx.db, activity.id, activity.activeCommitId);
+    const activeCommit = activeCommitRow ? readPlanCommit(activeCommitRow).commit : null;
 
     const payload: ConsensusOverview = {
       eventSeq: activity.eventSeq,
@@ -203,12 +215,10 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
 
     const { proposal, seq } = runInTransaction(ctx.db, () => {
       const { activity } = requireActivityMember(ctx.db, params.id, authUser.id);
-      if (!activity.activeCommitId) {
-        throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '当前活动缺少可供提案使用的基准版本');
-      }
       if (body.baseCommitId && body.baseCommitId !== activity.activeCommitId) {
         throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '当前方案已变更，请刷新后重新确认提案内容');
       }
+      proposalBase(activity.id, activity.activeCommitId);
       const members = listActivityMembers(ctx.db, activity.id);
       const requiredMemberIds = members.map((m) => m.userId);
       const proposalId = generateId('prp');
@@ -268,6 +278,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
       }
 
       const currentProposal = mapRowToPendingProposal(row);
+      let baseCommit: PlanCommit | undefined;
       if (body.decision === 'approve' && currentProposal.status === 'pending') {
         if (!currentProposal.targetBranch || !currentProposal.baseCommitId) {
           throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '旧提案缺少基准版本，请重新发起提案');
@@ -279,6 +290,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         if (currentProposal.baseCommitId !== activity.activeCommitId) {
           throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '方案版本已变更，请基于最新版本重新发起提案');
         }
+        baseCommit = proposalBase(activity.id, activity.activeCommitId);
       }
       const { proposal: updatedProposal, readyToMerge } = applyProposalResponse(
         {
@@ -320,17 +332,9 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
 
       assertProposalMergeable(updatedProposal);
 
-      const activeCommitRow = activity.activeCommitId
-        ? (ctx.db
-            .prepare('SELECT * FROM plan_commits WHERE id = ?')
-            .get(activity.activeCommitId) as PlanCommitRow | undefined)
-        : undefined;
-
-      if (!activeCommitRow) {
-        throw new AppError(404, 'RESOURCE_NOT_FOUND', '当前活动缺少基准版本，无法合并提案');
+      if (!baseCommit) {
+        throw new AppError(409, 'PROPOSAL_UNCONFIRMED', '提案基准版本尚未确认');
       }
-
-      const baseCommit = mapRowToPlanCommit(activeCommitRow);
       const nextSnapshot = applySnapshotPatch(baseCommit.snapshot, updatedProposal.proposedPatch);
       const nextVersionLabel = nextVersionLabelForBranch(ctx, activity.id, activity.activeBranch);
       const mergedCommitId = generateId('cmt');
@@ -469,17 +473,13 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         let targetCommit: PlanCommit;
 
         if (existingPlanB) {
-          targetCommit = mapRowToPlanCommit(existingPlanB);
+          targetCommit = requireReadableCommit(existingPlanB);
         } else {
-          const baseRow = activity.activeCommitId
-            ? (ctx.db
-                .prepare('SELECT * FROM plan_commits WHERE id = ?')
-                .get(activity.activeCommitId) as PlanCommitRow | undefined)
-            : undefined;
+          const baseRow = findPlanCommit(ctx.db, activity.id, activity.activeCommitId);
           if (!baseRow) {
             throw new AppError(404, 'RESOURCE_NOT_FOUND', '当前活动缺少基准方案，无法创建应急分支');
           }
-          const baseCommit = mapRowToPlanCommit(baseRow);
+          const baseCommit = requireReadableCommit(baseRow);
           const planBSnapshot = applySnapshotPatch(baseCommit.snapshot, {
             weatherSummary: '已启用应急备选分支（Plan B）',
             customNotes: [
@@ -546,9 +546,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
 
       const mainCommitId = activity.latestMainCommitId;
       const mainRow = mainCommitId
-        ? (ctx.db
-            .prepare('SELECT * FROM plan_commits WHERE id = ?')
-            .get(mainCommitId) as PlanCommitRow | undefined)
+        ? findPlanCommit(ctx.db, activity.id, mainCommitId)
         : (ctx.db
             .prepare(
               `SELECT * FROM plan_commits
@@ -561,7 +559,7 @@ export function registerNegotiateRoutes(app: FastifyInstance, ctx: ServerContext
         throw new AppError(404, 'RESOURCE_NOT_FOUND', '未找到主干 main 的可恢复版本');
       }
 
-      const mainCommit = mapRowToPlanCommit(mainRow);
+      const mainCommit = requireReadableCommit(mainRow);
       ctx.db
         .prepare(
           "UPDATE activities SET active_branch = 'main', active_commit_id = ?, latest_main_commit_id = ?, budget_cap = ? WHERE id = ?",

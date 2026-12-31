@@ -9,6 +9,7 @@ import {
   createGroupIntakeQuestions,
   deriveVoteGroup,
   evaluateProposalConsensus,
+  validateGroupTimeAnswer,
   validateIntakeAnswer,
   type ActivityCategory,
   type BallotRecord,
@@ -21,6 +22,22 @@ import {
 } from './fixtures/consensusFixtures';
 
 describe('Intake validation and question generation', () => {
+  it('checks time choices and custom permissions without discarding notes', () => {
+    const time = createGroupIntakeQuestions('outing')[0]!;
+    const single = { ...time, multiSelect: false, allowCustomText: false };
+    const options = time.options.slice(0, 2);
+    const first = options.slice(0, 1);
+    validateGroupTimeAnswer(single, validateIntakeAnswer(first));
+    validateGroupTimeAnswer(time, validateIntakeAnswer(options, '希望靠近地铁站'));
+    validateGroupTimeAnswer(time, validateIntakeAnswer(first, '10:00-11:00 忙'));
+    validateGroupTimeAnswer(time, validateIntakeAnswer([], '午后'));
+    assert.throws(() => validateGroupTimeAnswer(single, validateIntakeAnswer(options)));
+    assert.throws(() => validateGroupTimeAnswer(single, validateIntakeAnswer(first, '上午')));
+    for (const text of ['上午 09:60-11:00', '09:00-25:00', '15:00-15:00']) {
+      assert.throws(() => validateGroupTimeAnswer(time, validateIntakeAnswer(first, text)));
+    }
+  });
+
   it('rejects empty selectedOptions and blank customText with INTAKE_EMPTY_ANSWER', () => {
     assert.throws(
       () => validateIntakeAnswer([], '   '),
@@ -87,6 +104,25 @@ describe('Conflict classification precision', () => {
     }
     assert.equal(classify('time', [[times[0]!, '周六'], [times[1]!, '周六']]).voteGroupSeeds.length, 1);
     assert.equal(classify('time', [[times[0]!, times[1]!], ['14:00-15:00'], ['下午']]).voteGroupSeeds.length, 0);
+  });
+
+  it('narrows a member’s choices without adding notes or busy periods as availability', () => {
+    const members = FIXTURE_MEMBERS.slice(0, 2);
+    const choices = createGroupIntakeQuestions('outing')[0]!.options.slice(0, 2);
+    const compare = (customText: string, other: string) => classifyGroupConflicts({
+      members,
+      dimensions: ['time'],
+      answers: [
+        { ...members[0]!, dimension: 'time', selectedOptions: choices, customText },
+        { ...members[1]!, dimension: 'time', selectedOptions: [other], customText: '' },
+      ],
+    }).conflicts[0]?.severity;
+    assert.equal(compare('只限上午', '下午'), 'hard_conflict');
+    assert.equal(compare('只限上午', '09:30-10:00'), 'compatible_diff');
+    assert.equal(compare('只限上午，10:00-11:00 忙', '10:00-11:00'), 'hard_conflict');
+    assert.equal(compare('10:00-11:00 忙', '11:00-12:00'), 'compatible_diff');
+    assert.equal(compare('10:00-11:00 忙', '下午'), 'compatible_diff');
+    assert.equal(compare('晚上再联系', '晚上'), 'hard_conflict');
   });
 
   it('parses custom currency ranges with units on either endpoint and decimal amounts', () => {
