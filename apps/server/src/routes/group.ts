@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   classifyGroupConflicts,
   createGroupIntakeQuestions,
+  validateGroupTimeAnswer,
   validateIntakeAnswer,
   type ConflictDimension,
   type ConflictItem,
@@ -214,12 +215,6 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
       if (!targetQuestion) {
         throw new AppError(404, 'RESOURCE_NOT_FOUND', '未找到对应的协同问答题目');
       }
-      const options = new Set(targetQuestion.options.map((option) => option.trim()));
-      if (normalized.selectedOptions.some((option) => !options.has(option)) ||
-          (!targetQuestion.multiSelect && normalized.selectedOptions.length > 1) ||
-          (!targetQuestion.allowCustomText && normalized.customText)) {
-        throw new AppError(400, 'VALIDATION_ERROR', '答案不符合当前题目的选项或填写要求');
-      }
 
       const existingAnswer = ctx.db
         .prepare(
@@ -229,6 +224,17 @@ export function registerGroupRoutes(app: FastifyInstance, ctx: ServerContext): v
 
       if (existingAnswer) {
         throw new AppError(409, 'VALIDATION_ERROR', '你已提交并锁定该题答案，无法重复修改');
+      }
+
+      if (targetQuestion.dimension === 'time') {
+        validateGroupTimeAnswer(targetQuestion, normalized);
+      } else {
+        const options = new Set(targetQuestion.options.map((option) => option.trim()));
+        if (normalized.selectedOptions.some((option) => !options.has(option)) ||
+            (!targetQuestion.multiSelect && normalized.selectedOptions.length > 1) ||
+            (!targetQuestion.allowCustomText && normalized.customText)) {
+          throw new AppError(400, 'VALIDATION_ERROR', '答案不符合当前题目的选项或填写要求');
+        }
       }
 
       const requiredIds = parseJsonWithSchema(

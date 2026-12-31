@@ -40,7 +40,7 @@ export interface ConsensusFeatureState {
 
 export function useConsensusFeature(): ConsensusFeatureState {
   const activityId = useAppStore((s) => s.activeActivityId);
-  const baseCommitId = useAppStore((s) => s.overview?.activeCommit.id);
+  const baseCommitId = useAppStore((s) => s.overview?.activeCommit?.id);
   const consensus = useAppStore((s) => s.consensus);
 
   const [submittingVoteGroupId, setSubmittingVoteGroupId] = useState<string | null>(null);

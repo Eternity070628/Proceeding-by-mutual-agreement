@@ -673,7 +673,7 @@ it('refreshes member counts on join, replay and snapshot recovery without changi
   assert.deepEqual(counts(), [5, 3]);
   assert.deepEqual(appStore.getState().consensus?.members, members);
   assert.equal(appStore.getState().overview?.eventSeq, 5);
-  assert.equal(appStore.getState().overview?.activeCommit.snapshot.memberCount, 2);
+  assert.equal(appStore.getState().overview?.activeCommit?.snapshot.memberCount, 2);
 });
 
 it('does not reopen a completed intake on a delayed answer or start response', async () => {

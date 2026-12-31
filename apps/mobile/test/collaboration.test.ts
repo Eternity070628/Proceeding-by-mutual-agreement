@@ -83,6 +83,39 @@ it('invalidates earlier same-room fetches and requests from before logout even i
   assert.equal(appStore.getState().overview?.eventSeq, 6);
 });
 
+it('keeps unreadable budgets null across refresh and clears the error on a healthy version', async () => {
+  activities = ['B'];
+  const commitError = { activityId: 'B', commitId: 'commit-B', reason: '版本快照不可用' };
+  const broken = { ...overview('B', 3), activeCommit: null, budgetSummary: null, commitError };
+  mock.method(apiClient, 'getActivityOverview', async () => broken);
+  await appStore.refreshActivities(true);
+  await appStore.refreshActiveActivity();
+  const check = () => {
+    const state = appStore.getState();
+    for (const view of [state.overview, state.activities[0]]) {
+      assert.equal(view?.budgetSummary, null);
+      assert.deepEqual(view?.commitError, commitError);
+    }
+  };
+  check();
+  // Even if an older endpoint includes a placeholder, an explicit failure wins.
+  mock.method(apiClient, 'getActivityOverview', async () => ({
+    ...broken, activeCommit: overview('B', 3, 0).activeCommit,
+  }));
+  await appStore.refreshActivities();
+  check();
+  assert.equal(appStore.getState().overview?.activeCommit, null);
+  const healthy = overview('B', 4, 0);
+  TestSocket.latest.event(4, 'version.active.changed', {
+    activeBranch: 'main', activeCommit: { ...healthy.activeCommit, id: 'restored' },
+  });
+  const state = appStore.getState();
+  for (const view of [state.overview, state.activities[0]]) {
+    assert.equal(view?.commitError, undefined);
+    assert.deepEqual(view?.budgetSummary, healthy.budgetSummary);
+  }
+});
+
 it('preserves live version changes over a delayed snapshot in both budget views', async () => {
   activities = ['B'];
   await appStore.refreshActivities(true);
@@ -99,7 +132,7 @@ it('preserves live version changes over a delayed snapshot in both budget views'
   assert.equal(appStore.getState().overview?.activity.budgetCap, 300);
   assert.equal(appStore.getState().activities[0]?.activity.budgetCap, 300);
   change(5, 'main', 200);
-  assert.equal(appStore.getState().overview?.budgetSummary.budgetCap, 200);
+  assert.equal(appStore.getState().overview?.budgetSummary?.budgetCap, 200);
   assert.equal(appStore.getState().activities[0]?.activity.budgetCap, 200);
 });
 

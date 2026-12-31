@@ -40,11 +40,19 @@ export interface Activity {
   createdAt: string;
 }
 
+/** Public, sanitized reason for omitting an unreadable version. */
+export interface CommitReadError {
+  activityId: string;
+  commitId: string;
+  reason: string;
+}
+
 export interface ActivityListItem {
   activity: Activity;
   memberCount: number;
   confirmedCount: number;
-  budgetSummary: BudgetSummary;
+  budgetSummary: BudgetSummary | null;
+  commitError?: CommitReadError;
   pendingTodoCount: number;
   activeVersionLabel: string | null;
   activeShortHash: string | null;
@@ -104,8 +112,9 @@ export interface NegotiationSummary {
 
 export interface ActivityOverview {
   activity: Activity;
-  activeCommit: PlanCommit;
-  budgetSummary: BudgetSummary;
+  activeCommit: PlanCommit | null;
+  budgetSummary: BudgetSummary | null;
+  commitError?: CommitReadError;
   members: ActivityMember[];
   weather: WeatherForecast | null;
   todoSummary: TodoSummary;
@@ -165,5 +174,6 @@ export interface PrivacyExportArchive {
   friends: Friendship[];
   activities: Activity[];
   commits: PlanCommit[];
+  commitErrors?: CommitReadError[];
   todos: TodoItem[];
 }

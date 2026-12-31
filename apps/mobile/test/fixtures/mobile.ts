@@ -114,7 +114,7 @@ export function member(userId: string, confirmed: boolean, activityId = 'B'): Ac
   };
 }
 
-export function overview(id: string, eventSeq: number, budgetCap = 200): ActivityOverview {
+export function overview(id: string, eventSeq: number, budgetCap = 200) {
   const snapshot = createInitialPlanSnapshot({ title: id, dateLabel: '周末', memberCount: 2, budgetCap });
   const activeCommit = createPlanCommit({
     id: 'commit-' + id, snapshot, versionLabel: 'v1', branchName: 'main', parentId: null,
@@ -134,7 +134,7 @@ export function overview(id: string, eventSeq: number, budgetCap = 200): Activit
       hardConflictCount: 0, compatibleDiffCount: 0, missingInfoCount: 0,
       openVoteGroupCount: 0, pendingProposalCount: 0,
     },
-  };
+  } satisfies ActivityOverview;
 }
 
 export function listItem(id: string): ActivityListItem {

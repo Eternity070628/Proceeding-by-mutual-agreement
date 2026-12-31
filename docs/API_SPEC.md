@@ -261,6 +261,11 @@ export interface VoteGroup {
 | `GET /activities/:id/overview` | — | `{ activity, activeCommit, budgetSummary, members, weather, todoSummary, negotiationSummary, eventSeq }` | 首页与行程页统一聚合接口，消除跨页数据口径偏差 |
 | `DELETE /activities/:id` | — | `{ deletedId }` | 发起人彻底删除活动及关联版本、聊天、投票和待办 |
 
+**版本读取异常（#5，待联合评审）**
+列表项与概览的 `budgetSummary` 可为 `null`，概览的 `activeCommit` 同时为 `null`。当前指针无法在本活动内定位版本、快照 JSON 损坏或结构校验失败时，两处均附带 `commitError: { activityId, commitId, reason }`。原因只含公开提示。其余活动和成员、协商、待办照常返回。客户端显示“预算暂不可用”，不得用活动上限或空明细重算。正常快照统一通过领域函数派生，合法零预算不带错误。无当前指针时沿用原初始化行为，列表采用初始预算，概览尝试读取最近版本，无记录时返回 404。
+
+当创建或同意提案、分叉或切换将使用无法解析的快照时，返回 `409 VALIDATION_ERROR`，事务回滚且不广播。已有待决提案仍可查看和驳回。健康版本切换仍按原协议广播。
+
 ### 4. AI 对话与引导式需求采集
 
 | Method & Path | 入参 | 核心返回字段 | 说明 |
@@ -282,6 +287,10 @@ export interface VoteGroup {
 | `POST /activities/:id/group/intake/answer` | `{ intakeId, questionKey, selectedOptions, customText? }` | `{ eventSeq, groupIntake, conflicts? }` | 全员完成后广播冲突分级。旧轮次或已结束的问答拒绝追加答案（409），保留原有投票 |
 
 作答必须携带展示题目时的 `groupIntake.id` 作为 `intakeId`。旧客户端缺少此字段时返回 400，需更新客户端。选项不属于该题、单选题提交多个选项或禁用自填时提交补充内容均返回 400。轮次变更时应刷新题目并让用户重新作答，禁止自动替换轮次重发旧答案。校验失败不锁定答案，也不推进活动序号。
+
+群时间题沿用请求格式和空答预检。事务内先检查问答状态、题目和重复锁定，再按当前题目的选项、单多选和自填权限校验。已勾选有效选项时，允许附上“10:00 集合”“06：30 到站”等普通备注，保留原文且不改变勾选范围。单个时刻不能单独作为可用时段。仅自填时须提供可识别的时段，如“上午”或“09:00-12:00”。
+
+明确的限定附注（如“只限上午”）收窄所选时段，明确的忙碌区间（如“10:00-11:00 忙”）从中扣除。时刻越界、区间倒置或没有剩余可用时段时返回 `400 VALIDATION_ERROR`，不更新必答名单、不锁定、不推进序号、不广播，可在同轮修正重交。已结束或已锁定仍返回 409。
 
 ### 6. 冲突分级、互斥投票与应急切换
 
@@ -314,7 +323,7 @@ export interface VoteGroup {
 | `POST /activities/:id/todos` | `{ title, detail?, dueLabel, dueAtIso?, remindOffset, assigneeName }` | `{ todo, summary }` | 新增待办（空标题拦截 `400 TODO_EMPTY_TITLE`）并广播 `todo.list.synced` |
 | `PATCH /activities/:id/todos/:todoId` | `{ done?, snooze?, title?, dueLabel?, remindOffset?, assigneeName? }` | `{ todo, summary }` | 勾选完成/恢复、延后提醒或修改属性并同步全局计数 |
 | `DELETE /activities/:id/todos/:todoId` | — | `{ deletedId, summary }` | 删除待办并广播最新计数 |
-| `GET /privacy/export` | — | `{ exportedAt, user, friends, activities, commits, todos }` | 导出当前用户全部结构化数据档案（JSON） |
+| `GET /privacy/export` | — | `{ exportedAt, user, friends, activities, commits, commitErrors?, todos }` | 在原有权限内导出可读版本。无法解析的各条历史记录单独列入 `commitErrors`，每条含 `activityId, commitId, reason`，无异常时省略该字段。 |
 
 ---
 

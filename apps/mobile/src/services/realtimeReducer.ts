@@ -314,6 +314,7 @@ export function applyRealtimeEventToState(
                 eventSeq: event.seq,
               },
               budgetSummary: derivedBudget,
+              commitError: undefined,
               activeVersionLabel: activeCommit.versionLabel,
               activeShortHash: activeCommit.shortHash,
             }
@@ -337,6 +338,7 @@ export function applyRealtimeEventToState(
               },
               activeCommit,
               budgetSummary: derivedBudget,
+              commitError: undefined,
             }
           : null,
         consensus: state.consensus

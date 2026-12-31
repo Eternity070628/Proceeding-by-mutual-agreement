@@ -1017,6 +1017,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         token: alice.token,
       });
       assert.ok(main.payload.ok);
+      assert.ok(main.payload.data.activeCommit);
       assert.equal(main.payload.data.activeCommit.snapshot.budgetCap, 200);
       assert.equal(main.payload.data.negotiationSummary.pendingProposalCount, 1);
       assert.equal((await toggle(true)).status, 200);
@@ -1039,6 +1040,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
         const overview = await harness.requestJson<ActivityOverview>('GET', path + '/overview', opts);
         assert.ok(overview.payload.ok);
         assert.equal(overview.payload.data.activity.budgetCap, cap);
+        assert.ok(overview.payload.data.budgetSummary);
         assert.equal(overview.payload.data.budgetSummary.budgetCap, cap);
         const list = await harness.requestJson<{ activities: ActivityListItem[] }>('GET', base, opts);
         assert.ok(list.payload.ok);
@@ -1084,6 +1086,7 @@ describe('AgreeThenGo Server & Realtime Collaboration Integration Suite', () => 
       token: alice.token,
     });
     assert.ok(read.payload.ok);
+    assert.ok(read.payload.data.activeCommit);
     assert.equal(read.payload.data.activeCommit.snapshot.budgetCap, 190);
     assert.equal(read.payload.data.negotiationSummary.pendingProposalCount, 0);
   });

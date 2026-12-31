@@ -26,28 +26,75 @@ export function hasCommonToken(answerSets: readonly (readonly string[])[]): bool
   );
 }
 
-// Time windows are half-open. A shared endpoint alone gives no time to meet.
-export function parseTimeRanges(answers: readonly string[]): Interval[] {
-  const ranges: Interval[] = [];
-  for (const text of answers) {
-    const windows = text.matchAll(
-      /\b([01]?\d|2[0-3])[:：]([0-5]\d)\s*[-~～到至–—]\s*([01]?\d|2[0-3])[:：]([0-5]\d)\b/g,
-    );
-    let explicit = false;
-    for (const [, h1, m1, h2, m2] of windows) {
-      explicit = true;
-      const min = Number(h1) * 60 + Number(m1);
-      const max = Number(h2) * 60 + Number(m2);
-      if (min < max) ranges.push({ min, max });
-    }
-    if (explicit) continue;
+function clockMinutes(clock: string): number | null {
+  const match = /^([01]?\d|2[0-3])[:：]([0-5]\d)$/.exec(clock);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
 
-    if (/全天|都可以|随时/.test(text)) ranges.push({ min: 0, max: 1440 });
-    if (/上午|早上|早起|\b(?:0?[789]|1[01]):\d{2}/.test(text)) ranges.push({ min: 0, max: 720 });
-    if (/午后|下午|中午|\b1[2-7]:\d{2}/.test(text)) ranges.push({ min: 720, max: 1080 });
-    if (/傍晚|晚上|夜场|晚间|\b(?:1[89]|2[0-3]):\d{2}/.test(text)) ranges.push({ min: 1080, max: 1440 });
+// A valid clock in a note is not an interval. Invalid clocks must not fall back to keywords.
+function parseTimeText(text: string, source: 'option' | 'note'): Interval[] | null {
+  const ranges: Interval[] = [];
+  const clocks = /(?:^|[^\d])(\d+[:：]\d+)(?:\s*[-~～到至–—]\s*(\d+[:：]\d+))?/g;
+  for (const [, start, end] of text.matchAll(clocks)) {
+    if (!start) return null;
+    const min = clockMinutes(start);
+    if (min === null) return null;
+    if (!end) continue;
+    const max = clockMinutes(end);
+    if (max === null || max <= min) return null;
+    ranges.push({ min, max });
+  }
+  if (ranges.length) return ranges;
+
+  // Preserve the existing daypart inference for predefined option labels only.
+  const label = source === 'option' ? text : '';
+  if (/全天|都可以|随时/.test(text)) ranges.push({ min: 0, max: 1440 });
+  if (/上午|早上|早起/.test(text) || /\b(?:0?[789]|1[01])[:：]\d{2}/.test(label)) {
+    ranges.push({ min: 0, max: 720 });
+  }
+  if (/午后|下午|中午/.test(text) || /\b1[2-7][:：]\d{2}/.test(label)) {
+    ranges.push({ min: 720, max: 1080 });
+  }
+  if (/傍晚|晚上|夜场|晚间/.test(text) || /\b(?:1[89]|2[0-3])[:：]\d{2}/.test(label)) {
+    ranges.push({ min: 1080, max: 1440 });
   }
   return ranges;
+}
+
+/** Empty means invalid or unavailable. Null preserves opaque, question-defined choices. */
+export function groupAnswerWindows(selected: readonly string[], note: string): Interval[] | null {
+  const choices = selected.flatMap((option) => parseTimeText(option, 'option') ?? []);
+  const limits: Interval[] = [];
+  const busy: Interval[] = [];
+  for (const part of note.split(/[，,；;。\n]/)) {
+    const text = part.trim();
+    const ranges = parseTimeText(text, 'note');
+    if (ranges === null) return [];
+    if (/^(?:忙|没空|不可用|有事)|(?:[^不]忙碌?|没空|不可用|有事)$/.test(text)) {
+      busy.push(...ranges);
+    } else if (!selected.length || /^(?:只限|只能|仅限|仅能|只可以)/.test(text)) {
+      limits.push(...ranges);
+    }
+  }
+  if (selected.length && !choices.length && !limits.length) return null;
+  const available = choices.length && limits.length
+    ? intersectRanges([choices, limits], 'half-open')
+    : union(choices.length ? choices : limits);
+  const blocked = union(busy);
+  const free: Interval[] = [];
+  let i = 0;
+  for (const { min, max } of available) {
+    let start = min;
+    while (i < blocked.length && blocked[i]!.min < max) {
+      const gap = blocked[i]!;
+      if (gap.min > start) free.push({ min: start, max: gap.min });
+      start = Math.max(start, gap.max);
+      if (start >= max) break;
+      i++;
+    }
+    if (start < max) free.push({ min: start, max });
+  }
+  return free;
 }
 
 export function extractActivityPoles(answers: readonly string[]): Set<ActivityPole> {
@@ -128,6 +175,10 @@ function union(ranges: Interval[]): Interval[] {
 
 // Combine each person's alternatives before intersecting across the whole group.
 export function hasCommonRange(choices: Interval[][], endpoints: 'closed' | 'half-open'): boolean {
+  return intersectRanges(choices, endpoints).length > 0;
+}
+
+function intersectRanges(choices: Interval[][], endpoints: 'closed' | 'half-open'): Interval[] {
   let common = union(choices[0] ?? []);
   for (const ranges of choices.slice(1)) {
     const next: Interval[] = [];
@@ -143,10 +194,10 @@ export function hasCommonRange(choices: Interval[][], endpoints: 'closed' | 'hal
       if (a.max <= b.max) i++;
       if (b.max <= a.max) j++;
     }
-    if (!next.length) return false;
+    if (!next.length) return [];
     common = next;
   }
-  return common.length > 0;
+  return common;
 }
 
 export function hasFoodHardConflict(positions: readonly MemberPosition[]): boolean {
