@@ -193,6 +193,7 @@ stubModule('../src/services', {
 const {
   BUDGET_UNAVAILABLE_LABEL,
   BudgetGaugeCard,
+  ProposalDecisionControls,
   formatActivityListBudget,
   readCommitErrorReason,
 } = require('../src/design-system/PlanningCards') as typeof import('../src/design-system/PlanningCards');
@@ -453,6 +454,89 @@ describe('Issue #5: commitError isolation UI across Home, Activity List, Plan, a
     const agreeHtml = renderToStaticMarkup(createElement(AgreeScreen));
     assert.match(agreeHtml, /暂不允许基于当前版本发起提案/);
     assert.match(agreeHtml, /aria-label="发起提案" aria-disabled="true"/);
+  });
+
+  it('disables approving an existing pending proposal while keeping reject enabled when activeCommit is null', () => {
+    const reason = '旧版本快照损坏';
+    const corrupted = buildCorruptedOverview('bad', reason);
+    const pendingProposal = {
+      id: 'prp-1',
+      activityId: 'bad',
+      title: '调整预算上限',
+      summary: '将上限调整为 260 元',
+      proposedPatch: { budgetCap: 260 },
+      targetBranch: 'main' as const,
+      baseCommitId: 'cmt-bad',
+      createdBy: 'u2',
+      requiredMemberIds: ['u1', 'u2'],
+      approverIds: ['u2'],
+      rejectedIds: [],
+      status: 'pending' as const,
+      mergedCommitId: null,
+      createdAt: CREATED_AT,
+      updatedAt: CREATED_AT,
+    };
+
+    mockConsensusFeatureState = {
+      ...defaultConsensusFeature,
+      activityId: 'bad',
+      pendingProposals: [pendingProposal],
+    };
+    mockStoreState = {
+      overview: corrupted,
+      activeActivityId: 'bad',
+      activities: [],
+      consensus: {
+        eventSeq: 2,
+        members: [],
+        conflicts: [],
+        voteGroups: [],
+        pendingProposals: [pendingProposal],
+        contingencyStatus: {
+          hasPlanB: true,
+          activeBranch: 'main',
+          planBLatestCommitId: 'cmt-plan-b',
+          rainAlert: false,
+          weatherSummary: '晴',
+        },
+      },
+      lastError: null,
+      user: { id: 'u1', nickname: '甲' },
+      unreadAgreeCount: 0,
+    };
+
+    const agreeHtml = renderToStaticMarkup(createElement(AgreeScreen));
+    assert.match(agreeHtml, /调整预算上限/);
+    assert.match(agreeHtml, /查看提案/);
+    assert.match(agreeHtml, /aria-label="发起提案" aria-disabled="true"/);
+
+    const lockedHtml = renderToStaticMarkup(createElement(ProposalDecisionControls, {
+      proposal: pendingProposal,
+      currentUserId: 'u1',
+      canApprove: false,
+      unavailableReason: reason,
+      error: null,
+      submittingProposalId: null,
+      onRespond: () => undefined,
+    }));
+    assert.match(lockedHtml, /暂不可同意此提案/);
+    assert.match(lockedHtml, /旧版本快照损坏/);
+    assert.match(lockedHtml, /aria-label="同意提案" aria-disabled="true"/);
+    assert.match(lockedHtml, /aria-label="不同意"/);
+    assert.doesNotMatch(lockedHtml, /aria-label="不同意" aria-disabled="true"/);
+
+    const restoredHtml = renderToStaticMarkup(createElement(ProposalDecisionControls, {
+      proposal: pendingProposal,
+      currentUserId: 'u1',
+      canApprove: true,
+      unavailableReason: null,
+      error: null,
+      submittingProposalId: null,
+      onRespond: () => undefined,
+    }));
+    assert.doesNotMatch(restoredHtml, /暂不可同意此提案/);
+    assert.match(restoredHtml, /aria-label="同意提案"/);
+    assert.doesNotMatch(restoredHtml, /aria-label="同意提案" aria-disabled="true"/);
   });
 
   it('keeps Home showing ¥0 for valid zero-budget activities and enables proposal creation', () => {

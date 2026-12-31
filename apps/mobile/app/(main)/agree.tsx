@@ -4,7 +4,13 @@ import { View } from 'react-native';
 import type { PendingProposal, PlanCommit, PlanSnapshotPatch } from '@agree-then-go/domain';
 import { useConsensusFeature } from '../../src/features/collab-todo';
 import { useAppStore } from '../../src/services';
-import { ConflictVoteCard, MemberStack, readCommitErrorReason, yuan } from '../../src/design-system/PlanningCards';
+import {
+  ConflictVoteCard,
+  MemberStack,
+  ProposalDecisionControls,
+  readCommitErrorReason,
+  yuan,
+} from '../../src/design-system/PlanningCards';
 import { Banner, Button, Card, Copy, Field, IconButton, Notice, Screen, Sheet } from '../../src/design-system/primitives';
 import { skin } from '../../src/design-system/theme';
 
@@ -65,14 +71,15 @@ export default function Agree() {
           <Copy variant="small" tone={proposal.approverIds.includes(m.userId) ? 'teal' : 'muted'}>
             {proposal.approverIds.includes(m.userId) ? '已同意' : proposal.rejectedIds.includes(m.userId) ? '不同意' : '待表态'}
           </Copy></View>)}
-      {feature.error && <Banner>{feature.error}</Banner>}
-      {proposal.status === 'pending' && user && proposal.requiredMemberIds.includes(user.id) && <>
-        <Button label={proposal.approverIds.includes(user.id) ? '你已同意' : '同意提案'}
-          disabled={proposal.approverIds.includes(user.id)} loading={feature.submittingProposalId === proposal.id}
-          onPress={() => void feature.respondProposal(proposal.id, 'approve')} />
-        <Button label="不同意" kind="secondary" disabled={feature.submittingProposalId !== null}
-          onPress={() => void feature.respondProposal(proposal.id, 'reject')} />
-      </>}
+      <ProposalDecisionControls
+        proposal={proposal}
+        currentUserId={user?.id ?? null}
+        canApprove={canCreateProposal}
+        unavailableReason={commitErrorReason}
+        error={feature.error}
+        submittingProposalId={feature.submittingProposalId}
+        onRespond={(id, decision) => void feature.respondProposal(id, decision)}
+      />
     </Sheet>}
     {creating && activeCommit && <CreateProposal onClose={() => setCreating(false)} create={feature.createProposal}
       error={feature.error} notes={activeCommit.snapshot.customNotes} />}

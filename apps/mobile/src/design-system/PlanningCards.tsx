@@ -7,9 +7,10 @@ import type {
   BudgetSummary,
   ConflictVoteCardProps,
   ItineraryStop,
+  PendingProposal,
   ProvenanceBadgeProps,
 } from '@agree-then-go/domain';
-import { Banner, Card, Copy, Glyph } from './primitives';
+import { Banner, Button, Card, Copy, Glyph } from './primitives';
 import { color, metrics, radius, skin, space } from './theme';
 
 export const BUDGET_UNAVAILABLE_LABEL = '预算暂不可用';
@@ -163,6 +164,43 @@ export function ConflictVoteCard({ conflict, voteGroup, submitting, onVote }: Co
       </Pressable>;
     })}
   </Card>;
+}
+
+export function ProposalDecisionControls({
+  proposal,
+  currentUserId,
+  canApprove,
+  unavailableReason,
+  error,
+  submittingProposalId,
+  onRespond,
+}: {
+  proposal: PendingProposal;
+  currentUserId: string | null;
+  canApprove: boolean;
+  unavailableReason?: string | null;
+  error?: string | null;
+  submittingProposalId: string | null;
+  onRespond: (proposalId: string, decision: 'approve' | 'reject') => void;
+}) {
+  const canRespond = proposal.status === 'pending' && currentUserId !== null &&
+    proposal.requiredMemberIds.includes(currentUserId);
+  const alreadyApproved = currentUserId !== null && proposal.approverIds.includes(currentUserId);
+  return <>
+    {proposal.status === 'pending' && !canApprove && <Banner tone="amber">
+      {unavailableReason
+        ? '当前版本不可读（' + unavailableReason + '），暂不可同意此提案，可先切换至可用方案或驳回。'
+        : '当前版本不可读，暂不可同意此提案，可先切换至可用方案或驳回。'}
+    </Banner>}
+    {error && <Banner>{error}</Banner>}
+    {canRespond && <>
+      <Button label={alreadyApproved ? '你已同意' : '同意提案'}
+        disabled={alreadyApproved || !canApprove} loading={submittingProposalId === proposal.id}
+        onPress={() => onRespond(proposal.id, 'approve')} />
+      <Button label="不同意" kind="secondary" disabled={submittingProposalId !== null}
+        onPress={() => onRespond(proposal.id, 'reject')} />
+    </>}
+  </>;
 }
 
 const styles = StyleSheet.create({
