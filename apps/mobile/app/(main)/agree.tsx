@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { View } from 'react-native';
-import type { PendingProposal, PlanSnapshotPatch } from '@agree-then-go/domain';
+import type { PendingProposal, PlanCommit, PlanSnapshotPatch } from '@agree-then-go/domain';
 import { useConsensusFeature } from '../../src/features/collab-todo';
 import { useAppStore } from '../../src/services';
-import { ConflictVoteCard, MemberStack, yuan } from '../../src/design-system/PlanningCards';
+import { ConflictVoteCard, MemberStack, readCommitErrorReason, yuan } from '../../src/design-system/PlanningCards';
 import { Banner, Button, Card, Copy, Field, IconButton, Notice, Screen, Sheet } from '../../src/design-system/primitives';
 import { skin } from '../../src/design-system/theme';
 
@@ -19,6 +19,9 @@ export default function Agree() {
   const [creating, setCreating] = useState(false);
   const voteCards = [...feature.conflictVoteCards].sort((a, b) => Number(!!b.voteGroup) - Number(!!a.voteGroup));
   const proposal = feature.pendingProposals.find((item) => item.id === selected);
+  const activeCommit: PlanCommit | null = overview?.activeCommit ?? null;
+  const commitErrorReason = readCommitErrorReason(overview);
+  const canCreateProposal = Boolean(activeCommit);
   const markRead = feature.markAsRead;
   useFocusEffect(useCallback(() => { if (unreadAgreeCount > 0) markRead(); }, [markRead, unreadAgreeCount]));
   const refresh = async () => {
@@ -39,7 +42,12 @@ export default function Agree() {
           <Notice icon="list-outline" title="暂无需要表决的冲突" detail="发起协同问答后，成员的分歧会出现在这里。"
             actionLabel="前往群聊" action={() => router.navigate('/group')} />}
         <View style={skin.spread}><Copy variant="heading">折中提案</Copy>
-          <IconButton label="发起提案" icon="add" onPress={() => setCreating(true)} /></View>
+          <IconButton label="发起提案" icon="add" disabled={!canCreateProposal} onPress={() => setCreating(true)} /></View>
+        {overview && !canCreateProposal && <Banner tone="amber">
+          {commitErrorReason
+            ? '当前版本不可读（' + commitErrorReason + '），暂不允许基于当前版本发起提案。'
+            : '当前版本不可读，暂不允许基于当前版本发起提案，请先切换至可用方案。'}
+        </Banner>}
         {feature.pendingProposals.length ? feature.pendingProposals.map((item) => <Card key={item.id}>
           <Copy variant="small" tone={item.status === 'merged' ? 'teal' : item.status === 'pending' ? 'amber' : 'muted'}>{statuses[item.status]}</Copy>
           <Copy variant="title">{item.title}</Copy><Copy tone="muted" lines={2}>{item.summary}</Copy>
@@ -66,8 +74,8 @@ export default function Agree() {
           onPress={() => void feature.respondProposal(proposal.id, 'reject')} />
       </>}
     </Sheet>}
-    {creating && overview && <CreateProposal onClose={() => setCreating(false)} create={feature.createProposal}
-      error={feature.error} notes={overview.activeCommit.snapshot.customNotes} />}
+    {creating && activeCommit && <CreateProposal onClose={() => setCreating(false)} create={feature.createProposal}
+      error={feature.error} notes={activeCommit.snapshot.customNotes} />}
   </Screen>;
 }
 

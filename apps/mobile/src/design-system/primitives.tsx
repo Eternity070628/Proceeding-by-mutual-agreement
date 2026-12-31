@@ -34,10 +34,13 @@ export function Button({ label, onPress, icon, kind = 'primary', disabled = fals
   </Pressable>;
 }
 
-export function IconButton({ label, icon, onPress, badge }: { label: string; icon: IconName; onPress: () => void; badge?: number }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={badge ? label + '，' + badge + ' 项' : label} onPress={onPress}
-    style={({ pressed }) => [styles.iconButton, pressed && styles.dim]}>
-    <Glyph name={icon} tone="primary" />
+export function IconButton({ label, icon, onPress, badge, disabled = false }: {
+  label: string; icon: IconName; onPress: () => void; badge?: number; disabled?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={badge ? label + '，' + badge + ' 项' : label}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.iconButton, (pressed || disabled) && styles.dim]}>
+    <Glyph name={icon} tone={disabled ? 'muted' : 'primary'} />
     {!!badge && <View style={styles.iconBadge}><Copy variant="small" tone="white">{badge > 99 ? '99+' : badge}</Copy></View>}
   </Pressable>;
 }

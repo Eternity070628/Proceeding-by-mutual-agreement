@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { View } from 'react-native';
-import type { ActivityCategory } from '@agree-then-go/domain';
+import type { ActivityCategory, BudgetSummary } from '@agree-then-go/domain';
 import { useInviteFeature } from '../../src/features/auth-friends';
 import { useTodosFeature } from '../../src/features/collab-todo';
 import { apiClient, ApiClientError, appStore, useAppStore } from '../../src/services';
 import { ActivityArtwork } from '../../src/design-system/ActivityArtwork';
-import { MemberStack, yuan } from '../../src/design-system/PlanningCards';
+import {
+  BUDGET_UNAVAILABLE_LABEL,
+  formatActivityListBudget,
+  MemberStack,
+  readCommitErrorReason,
+  yuan,
+} from '../../src/design-system/PlanningCards';
 import { Banner, Button, Card, Copy, Field, Glyph, IconButton, Notice, Screen, Sheet } from '../../src/design-system/primitives';
 import { skin } from '../../src/design-system/theme';
 
@@ -41,6 +47,8 @@ export default function Home() {
   };
   const activity = overview?.activity;
   const members = overview?.members ?? [];
+  const budgetSummary: BudgetSummary | null = overview?.budgetSummary ?? null;
+  const commitErrorReason = readCommitErrorReason(overview);
   return <Screen refreshing={refreshing} onRefresh={() => void refresh()}>
     <View style={skin.spread}><Copy variant="heading">合意成行</Copy>
       <IconButton label="待办提醒" icon="notifications-outline" badge={todo.bellBadgeCount} onPress={() => show('todos')} />
@@ -55,6 +63,19 @@ export default function Home() {
       <View style={skin.spread}><MemberStack members={members} /><Copy variant="small" tone="muted">
         {members.length} 人 · {members.filter((m) => m.confirmed).length} 人已确认
       </Copy></View>
+      <Card><View style={skin.spread}><View style={[skin.row, skin.grow]}>
+        <Glyph name="wallet-outline" tone={budgetSummary ? 'primary' : 'amber'} />
+        <View style={skin.grow}>
+          <Copy variant="title" tone={budgetSummary ? undefined : 'amber'}>
+            {budgetSummary ? yuan(budgetSummary.perPersonTotal) : BUDGET_UNAVAILABLE_LABEL}
+          </Copy>
+          <Copy variant="small" tone={budgetSummary?.isOverBudget ? 'danger' : 'muted'} lines={2}>
+            {budgetSummary
+              ? '人均预算 · 上限 ' + yuan(budgetSummary.budgetCap)
+              : commitErrorReason ?? '当前版本不可读，请前往行程页切换至可用方案'}
+          </Copy>
+        </View>
+      </View><IconButton label="查看行程预算" icon="chevron-forward" onPress={() => router.navigate('/plan')} /></View></Card>
       <Button label="查看行程" icon="arrow-forward" onPress={() => router.navigate('/plan')} />
       <Button label="邀请好友" kind="secondary" icon="person-add-outline" onPress={() => show('invite')} />
       <Card><View style={skin.spread}><View style={[skin.row, skin.grow]}><Glyph name="checkbox-outline" tone="primary" />
@@ -69,9 +90,13 @@ export default function Home() {
         <Button label="刷新活动" kind="plain" onPress={() => void refresh()} loading={refreshing} /></>}
     <Sheet title="我的活动" visible={panel === 'activities'} onClose={() => show(null)}>
       {error ? <Banner>{error}</Banner> : null}
-      {activities.map(({ activity: item }) => <Button key={item.id}
-        label={item.title + (item.id === activeActivityId ? ' · 当前' : '')}
-        disabled={switching} kind="secondary" onPress={() => void select(item.id)} />)}
+      {activities.map((entry) => {
+        const { activity: item } = entry;
+        const itemBudget: BudgetSummary | null = entry.budgetSummary ?? null;
+        return <Button key={item.id}
+          label={item.title + ' · ' + formatActivityListBudget(itemBudget) + (item.id === activeActivityId ? ' · 当前' : '')}
+          disabled={switching} kind="secondary" onPress={() => void select(item.id)} />;
+      })}
       <Button label="发起活动" onPress={() => show('create')} />
       <Button label="输入邀请码" kind="plain" onPress={() => show('join')} />
     </Sheet>
